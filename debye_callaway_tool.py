@@ -21,6 +21,7 @@ Other options:
 import os
 import sys
 import math
+import re
 import argparse
 import subprocess
 import warnings
@@ -2447,7 +2448,7 @@ def selftest():
     print(f"  Debye T = {E['theta']:.0f} K, kappa_min(glass) = {E['kmin']:.3f} W/mK, kappa(300,600 K) = {k.round(3)} W/mK")
 
 
-def check_input(samples, trans, settings=None):
+def check_input(samples, trans, settings=None, comps=None):
     """Pre-flight check of the user's data. Returns a list of (level, text); level is OK / WARNING / ERROR."""
     out = []
     for n in samples:
@@ -2464,7 +2465,7 @@ def check_input(samples, trans, settings=None):
         have_kl = len(kl) > 0
         have_el = len(kt) > 0 and len(sg) > 0 and len(Sb) > 0
         if len(T) < 6:
-            out.append(("WARNING", f"[{n}] only {len(T)} temperature points - at least 6 are needed for a meaningful temperature dependence."))
+            out.append(("WARNING", f"[{n}] only {len(T)} temperature points - at least 6 are needed for a meaningful temperature dependence. With so few points only ONE or TWO mechanisms can be told apart: treat the fit as a consistency check, not as a mechanism analysis."))
         elif T.max() - T.min() < 50:
             out.append(("WARNING", f"[{n}] temperature range is only {T.max() - T.min():.0f} K - the fit will be poorly constrained."))
         if (T < 0).any():
@@ -2480,6 +2481,9 @@ def check_input(samples, trans, settings=None):
         if len(kt) and (kt.median() > 60 or kt.median() < 0.01):
             out.append(("WARNING", f"[{n}] kappa_total median {kt.median():.3g} W/mK looks unusual - check the unit."))
         p = samples[n]
+        _els = set(re.findall(r"[A-Z][a-z]?", str((comps or {}).get(n, "")))) if comps else set()
+        if (("ag2se" in str(n).lower().replace(" ", "").replace("_", "")) or {"Ag", "Se"} <= _els) and len(T) and T.max() > 400:
+            out.append(("WARNING", f"[{n}] Ag2Se has a structural phase transition near 407 K (orthorhombic beta -> cubic alpha). Data above ~400 K belong to a different phase: fit only the beta-phase range."))
         if fnum(p.get("L_um")) is None:
             out.append(("WARNING", f"[{n}] no grain size L_um: grain-boundary scattering is switched off."))
     if not any(l == "ERROR" for l, _ in out):
@@ -2490,7 +2494,7 @@ def check_input(samples, trans, settings=None):
 def check_file(path):
     """Read the input and run the pre-flight check (used by the desktop program right after 'Open')."""
     samples, comps, exp, trans, pairs, settings, bounds, notes = read_input(path)
-    return samples, trans, [("NOTE", n) for n in notes] + check_input(samples, trans, settings)
+    return samples, trans, [("NOTE", n) for n in notes] + check_input(samples, trans, settings, comps)
 
 
 def run_pipeline(inp, out, settings_over=None, mech_over=None, log=print, param_over=None, meta=None):
@@ -2499,7 +2503,7 @@ def run_pipeline(inp, out, settings_over=None, mech_over=None, log=print, param_
     os.makedirs(img_dir, exist_ok=True)
     log("Reading", inp)
     samples, comps, exp, trans, pairs, settings, bounds, notes = read_input(inp, meta=meta)
-    checks = check_input(samples, trans, settings)
+    checks = check_input(samples, trans, settings, comps)
     for lvl_, msg_ in checks:
         log(f"  check {lvl_}: {msg_}")
         if lvl_ == "ERROR":

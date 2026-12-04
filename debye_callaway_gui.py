@@ -621,7 +621,7 @@ class ExplorePanel(QWidget):
 class Main(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("AzDebye 1.5  -  Debye-Callaway lattice thermal conductivity")
+        self.setWindowTitle("AzDebye 1.6  -  Debye-Callaway lattice thermal conductivity")
         self.resize(1500, 860)
         self.inp = None
         self.meta = None
@@ -705,7 +705,11 @@ class Main(QMainWindow):
         self.maxit = QSpinBox(); self.maxit.setRange(20, 5000); self.maxit.setValue(300)
         self.pop = QSpinBox(); self.pop.setRange(4, 100); self.pop.setValue(15)
         self.npts = QSpinBox(); self.npts.setRange(20, 300); self.npts.setValue(60)
+        self.floor = QComboBox(); self.floor.addItems(["ON: model never below the minimum kappa", "OFF: allow kappa below the minimum"])
+        self.floor.setToolTip("The Cahill / diffuson minimum kappa is computed from vL, vT and atoms per volume.\nIf your measured kappa_L is BELOW it, the model is pinned at the floor and R2 turns negative.\nThat usually means vL/vT are too high (e.g. calculated values) - switch the floor OFF to see the unconstrained fit.")
+        self.kmin_model = QComboBox(); self.kmin_model.addItems(["glass (Cahill, 1.21)", "diffuson (0.76)"])
         fl.addRow("Lorenz number", self.lorenz); fl.addRow("Fixed L (1e-8)", self.lorenz_fixed); fl.addRow("Graph-2 temperature (K)", self.spT)
+        fl.addRow("Minimum-kappa floor", self.floor); fl.addRow("Minimum-kappa model", self.kmin_model)
         fl.addRow("Optimiser seed", self.seed); fl.addRow("Optimiser generations", self.maxit); fl.addRow("Population factor", self.pop); fl.addRow("Model curve points", self.npts)
         lay.addWidget(g)
 
@@ -867,6 +871,10 @@ class Main(QMainWindow):
             raise ValueError("Fixed L and Graph-2 temperature must be numbers.")
         mo = {m: (1 if cb.currentIndex() == 1 else 0) for m, cb in self.mech_boxes.items() if cb.currentIndex() in (1, 2)}
         po = {}
+        if self.floor.currentIndex() == 1:
+            po["kmin_floor"] = 0
+        if self.kmin_model.currentIndex() == 1:
+            po["kmin_model"] = "diff"
         for k, e in self.extra.items():
             t = e.text().strip()
             if t:
@@ -1030,7 +1038,7 @@ class Main(QMainWindow):
             self.load(p)
 
     def about(self):
-        QMessageBox.information(self, "About AzDebye 1.5 / input format",
+        QMessageBox.information(self, "About AzDebye 1.6 / input format",
             "EASIEST: one sheet (or one CSV file), one row per sample and temperature:\n"
             "Formula, Density_gcm3, T_K, kappa_total_WmK, sigma_Scm, Seebeck_uVK  (+ vL_ms, vT_ms, L_um, RH_cm3C, Sample).\n"
             "See the README sheet of the template.\n\n"

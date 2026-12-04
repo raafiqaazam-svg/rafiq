@@ -194,6 +194,9 @@ def read_tables(path):
     """-> [(sheet_name, raw DataFrame with header=None, all cells as read)]"""
     p = str(path)
     low = p.lower()
+    if low.endswith((".opj", ".opju", ".ogg", ".ogw", ".otp", ".otpu")):
+        raise ValueError("This is an Origin project file (.opj/.opju), a closed format that cannot be read outside Origin. Open it in Origin, copy each worksheet "
+                         "into Excel (or File > Export > Excel) and open that file here. The columns you need: temperature, thermal conductivity, electrical conductivity, Seebeck.")
     if os.path.isdir(p):
         out = []
         for f in sorted(os.listdir(p)):
