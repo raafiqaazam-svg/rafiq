@@ -1,7 +1,7 @@
 ; Inno Setup script - builds DebyeCallawaySetup.exe (run build_windows.bat first)
 [Setup]
 AppName=Debye-Callaway Studio
-AppVersion=1.1
+AppVersion=1.2
 DefaultDirName={autopf}\DebyeCallawayStudio
 DefaultGroupName=Debye-Callaway Studio
 OutputBaseFilename=DebyeCallawaySetup

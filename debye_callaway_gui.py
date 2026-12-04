@@ -212,6 +212,7 @@ class StyleEditor(QWidget):
         f.addRow("Marker size", self.spin("g1_ms", 0, 20, 0.5))
         f.addRow(self.check("g1_dashed", "Model line dashed"))
         f.addRow(self.check("g1_markers", "Show markers on the model"))
+        f.addRow(self.check("g1_resid", "Residuals panel (model - measured, %)"))
         f.addRow(self.check("g1_r2", "Show R2 in legend"))
         f.addRow("Legend", self.combo("g1_legend", T.LEGEND_LOCS)); f.addRow(self.check("g1_legend_frame", "Legend frame"))
         for k, lab in (("g1_xmin", "X min"), ("g1_xmax", "X max"), ("g1_ymin", "Y min"), ("g1_ymax", "Y max")):
@@ -355,7 +356,7 @@ class Main(QMainWindow):
         m = self.menuBar().addMenu("&File")
         for text, fn in (("Open input (Excel)...", self.open_excel), ("Open input (CSV folder)...", self.open_csv), ("Open input (single CSV file)...", self.open_csvfile),
                          ("Create example input (Excel)...", self.make_xlsx), (None, None),
-                         ("Save results (Excel + images)...", self.save_results), (None, None), ("Quit", self.close)):
+                         ("Save results (Excel + images)...", self.save_results), ("Export graph data (CSV)...", self.export_csv), (None, None), ("Quit", self.close)):
             if text is None:
                 m.addSeparator(); continue
             a = QAction(text, self); a.triggered.connect(fn); m.addAction(a)
@@ -435,11 +436,15 @@ class Main(QMainWindow):
         self.g2.top.addWidget(QLabel("Sample:"))
         self.samp_combo = QComboBox(); self.samp_combo.currentTextChanged.connect(lambda _: self.redraw())
         self.g2.top.addWidget(self.samp_combo, 1)
+        self.g3 = GraphPanel()
+        self.unc_tab = QTableWidget()
         self.table = QTableWidget(); self.data_tab = QTableWidget()
         self.log = QPlainTextEdit(); self.log.setReadOnly(True)
         self.tabs.addTab(self.g1, "Graph 1: kappa_L model vs experiment")
         self.tabs.addTab(self.g2, "Graph 2: kappa_s(freq) + cumulative %")
+        self.tabs.addTab(self.g3, "Compare samples")
         self.tabs.addTab(self.table, "Fit results")
+        self.tabs.addTab(self.unc_tab, "Parameters +/- error")
         self.tabs.addTab(self.data_tab, "Input data")
         self.tabs.addTab(self.log, "Log / notes")
         return self.tabs
@@ -451,6 +456,8 @@ class Main(QMainWindow):
         try:
             T.draw_overview(self.g1.fig, self.result["results"], st)
             self.g1.canvas.draw_idle()
+            T.draw_compare(self.g3.fig, self.result["results"], st)
+            self.g3.canvas.draw_idle()
             R = self.current_R()
             if R is not None:
                 T.draw_spectral(self.g2.fig, R, st)
@@ -574,7 +581,7 @@ class Main(QMainWindow):
         self.run_btn.setEnabled(True)
         self.prog.setRange(0, 1)
         self.log.appendPlainText("ERROR: " + msg)
-        self.tabs.setCurrentIndex(4)
+        self.tabs.setCurrentIndex(self.tabs.count() - 1)
         self.statusBar().showMessage("Failed - see the log.")
 
     def finished(self, res):
@@ -597,6 +604,23 @@ class Main(QMainWindow):
                          "50% heat below (THz)": L["f50"], "90% heat below (THz)": L["f90"],
                          "B=PD crossover (THz)": L["cross"] if L["cross"] is not None else float("nan")})
         self.fill_table(self.table, pd.DataFrame(rows))
+        urows = []
+        for R in res["results"]:
+            for kk, d in ((R["fitinfo"] or {}).get("unc") or {}).items():
+                urows.append({"Sample": R["name"], "Parameter": kk, "Value": d["value"],
+                              "Low (-1 sigma)": d["low"] if d["low"] is not None else "-", "High (+1 sigma)": d["high"] if d["high"] is not None else "-",
+                              "Status": d["status"], "Comment": d["note"]})
+            for a_, b_, c_ in (R["fitinfo"] or {}).get("corr_pairs", []):
+                urows.append({"Sample": R["name"], "Parameter": f"{a_} / {b_}", "Value": "", "Low (-1 sigma)": "", "High (+1 sigma)": "",
+                              "Status": "correlated", "Comment": f"correlation {c_:+.2f}: the data cannot separate these"})
+        self.fill_table(self.unc_tab, pd.DataFrame(urows) if urows else pd.DataFrame({"Info": ["No parameters were fitted."]}))
+        bad = QColor("#fde2e2")
+        for i, r_ in enumerate(urows):
+            if r_["Status"] != "ok":
+                for j in range(self.unc_tab.columnCount()):
+                    it = self.unc_tab.item(i, j)
+                    if it:
+                        it.setBackground(bad)
         self.editor.set_samples(names)
         self.redraw()
         self.tabs.setCurrentIndex(0)
@@ -611,7 +635,7 @@ class Main(QMainWindow):
             QMessageBox.information(self, "Nothing to save", "Run the analysis first.")
             return
         if which == "clip":
-            panel = self.g1 if self.tabs.currentIndex() == 0 else self.g2
+            panel = (self.g1, self.g2, self.g3)[min(self.tabs.currentIndex(), 2)]
             QApplication.clipboard().setPixmap(panel.canvas.grab())
             self.statusBar().showMessage("Graph copied to the clipboard.")
             return
@@ -639,12 +663,29 @@ class Main(QMainWindow):
                 T.plot_spectral(R, res["imgs"][R["name"]]["spec"], style=st)
         except Exception as e:
             self.log.appendPlainText(f"Could not restyle images: {e}")
+        try:
+            T.plot_compare(res["results"], os.path.join(res["img_dir"], "Graph3_sample_comparison.png"), style=st)
+        except Exception as e:
+            self.log.appendPlainText(f"Could not draw comparison: {e}")
         shutil.copyfile(res["out"], p)
         img_out = os.path.join(os.path.dirname(os.path.abspath(p)), "output_images")
         os.makedirs(img_out, exist_ok=True)
         for f in os.listdir(res["img_dir"]):
             shutil.copyfile(os.path.join(res["img_dir"], f), os.path.join(img_out, f))
-        self.statusBar().showMessage(f"Saved {p} and the styled images in {img_out}")
+        try:
+            T.export_graph_data(res["results"], os.path.join(os.path.dirname(os.path.abspath(p)), "graph_data"))
+        except Exception as e:
+            self.log.appendPlainText(f"Could not export data: {e}")
+        self.statusBar().showMessage(f"Saved {p}, the styled images in {img_out} and the graph data (CSV) in graph_data")
+
+    def export_csv(self):
+        if not self.result:
+            QMessageBox.information(self, "Nothing to save", "Run the analysis first.")
+            return
+        d = QFileDialog.getExistingDirectory(self, "Folder for the CSV files")
+        if d:
+            files = T.export_graph_data(self.result["results"], os.path.join(d, "graph_data"))
+            self.statusBar().showMessage(f"{len(files)} CSV files written to {os.path.join(d, 'graph_data')}")
 
     def make_xlsx(self):
         p, _ = QFileDialog.getSaveFileName(self, "Save example input", "input_data.xlsx", "Excel (*.xlsx)")

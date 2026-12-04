@@ -487,6 +487,78 @@ def resolve_switches(p, notes, name):
     return q
 
 
+def fit_uncertainty(keys, x, bnds, logflag, decode, comp_sites, Texp, kexp, active):
+    """1-sigma errors of the fitted strengths from the Jacobian of the relative residuals (linearised least squares).
+    Returns ({key: dict(value, low, high, rel_err, status, note)}, [(key1, key2, corr)]).
+    status: 'ok' | 'poor' (error larger than ~3x / value) | 'free' (practically undetermined) | 'at bound' | 'n/a' (no spare data points)."""
+    n, k = len(Texp), len(keys)
+    out = {}
+
+    def resid(v):
+        q = decode(v)
+        km = kappa_T(build_E(q, comp_sites), Texp, active)
+        return (np.asarray(kexp) - km) / np.asarray(kexp)
+
+    x = np.asarray(x, float)
+    r0 = resid(x)
+    for i, kk in enumerate(keys):
+        lo, hi = bnds[i]
+        val = 10 ** x[i] if logflag[i] else x[i]
+        edge = (x[i] - lo) < 0.01 * (hi - lo) or (hi - x[i]) < 0.01 * (hi - lo)
+        out[kk] = dict(value=float(val), low=None, high=None, rel_err=None, status="at bound" if edge else "ok",
+                       note="sits on the edge of its allowed range - the data may want a value outside it, or it is not constrained" if edge else "")
+    dof = n - k
+    if dof <= 0:
+        for kk in keys:
+            out[kk]["status"] = "n/a" if out[kk]["status"] == "ok" else out[kk]["status"]
+            out[kk]["note"] = out[kk]["note"] or "as many parameters as data points - no error estimate possible"
+        return out, []
+    try:
+        J = np.zeros((n, k))
+        for i in range(k):
+            h = 1e-3 * (bnds[i][1] - bnds[i][0])
+            xp, xm = x.copy(), x.copy()
+            xp[i] += h
+            xm[i] -= h
+            J[:, i] = (resid(xp) - resid(xm)) / (2 * h)
+        s2 = float(np.sum(r0 ** 2) / dof)
+        cov = np.linalg.pinv(J.T @ J, rcond=1e-10) * s2
+        sig = np.sqrt(np.maximum(np.diag(cov), 0))
+        sv = np.linalg.svd(J / np.maximum(np.linalg.norm(J, axis=0), 1e-30), compute_uv=False)
+        weak = sv.min() / sv.max() < 1e-3 if sv.max() > 0 else True
+    except Exception:
+        return out, []
+    for i, kk in enumerate(keys):
+        d = out[kk]
+        if logflag[i]:           # x is log10(value): sigma is in decades
+            d["low"], d["high"] = float(10 ** (x[i] - sig[i])), float(10 ** (x[i] + sig[i]))
+            d["rel_err"] = float(10 ** sig[i] - 1)
+            bad_free = sig[i] > 1.0           # more than a factor 10
+            bad_poor = sig[i] > 0.3           # more than a factor 2
+        else:
+            d["low"], d["high"] = float(max(x[i] - sig[i], 0.0)) if x[i] >= 0 else float(x[i] - sig[i]), float(x[i] + sig[i])
+            d["rel_err"] = float(sig[i] / abs(x[i])) if x[i] != 0 else None
+            bad_free = d["rel_err"] is None or d["rel_err"] > 3
+            bad_poor = d["rel_err"] is not None and d["rel_err"] > 1
+        if bad_free:
+            d["status"], d["note"] = "free", "practically undetermined by these data - do not interpret its value"
+        elif bad_poor and d["status"] == "ok":
+            d["status"], d["note"] = "poor", "error is larger than the value's own scale - treat as an estimate only"
+    corr = []
+    try:
+        dd = np.sqrt(np.maximum(np.diag(cov), 1e-300))
+        C = cov / np.outer(dd, dd)
+        for i in range(k):
+            for j in range(i + 1, k):
+                if abs(C[i, j]) > 0.95:
+                    corr.append((keys[i], keys[j], float(C[i, j])))
+    except Exception:
+        pass
+    if weak and not corr and k > 1:
+        corr = [(keys[0], "(several)", 1.0)]
+    return out, corr
+
+
 def run_fit(p, comp_sites, Texp, kexp, bounds, settings, notes, name):
     p = resolve_switches(p, notes, name)
     p = auto_fit_flags(p, comp_sites, notes, name)
@@ -552,7 +624,8 @@ def run_fit(p, comp_sites, Texp, kexp, bounds, settings, notes, name):
     res = differential_evolution(obj, bnds, seed=int(settings["fit_seed"]), maxiter=int(settings["fit_maxiter"]),
                                  popsize=int(settings["fit_popsize"]), tol=1e-8, polish=True, x0=x0, updating="immediate")
     q = decode(res.x)
-    return q, active, dict(keys=keys, cost=res.fun, nfev=res.nfev)
+    unc, corr_pairs = fit_uncertainty(keys, res.x, bnds, logflag, decode, comp_sites, Texp, kexp, active)
+    return q, active, dict(keys=keys, cost=res.fun, nfev=res.nfev, unc=unc, corr_pairs=corr_pairs)
 
 
 # ----------------------------------------------------------------------------- reading the Excel input
@@ -1110,6 +1183,22 @@ def analyse_sample(name, p, comp, Texp, kexp, bounds, settings, notes):
     if fitinfo and fitinfo.get("keys") and 2 * len(fitinfo["keys"]) > len(kexp):
         notes.append(f"WARNING [{name}]: {len(fitinfo['keys'])} parameters are fitted to only {len(kexp)} data points - a very good R2 can then be overfitting, "
                      f"not physics. Switch off mechanisms you cannot justify, or add data.")
+    if fitinfo and fitinfo.get("unc"):
+        for kk, d in fitinfo["unc"].items():
+            if d["status"] in ("free", "at bound"):
+                notes.append(f"WARNING [{name}]: fitted parameter {kk} is {d['status']} - {d['note']}.")
+            elif d["status"] == "poor":
+                notes.append(f"NOTE [{name}]: parameter {kk} is only roughly determined (about +/-{100 * (d['rel_err'] or 0):.0f} %).")
+        cp = fitinfo.get("corr_pairs", [])
+        if cp:
+            pairs_txt = ", ".join(f"{a_}/{b_}" for a_, b_, _c in cp[:6]) + (" ..." if len(cp) > 6 else "")
+            notes.append(f"WARNING [{name}]: these fitted strengths are almost interchangeable (|correlation| > 0.95): {pairs_txt}. The data cannot separate them - "
+                         f"fix some strengths as inputs, switch a mechanism off, or measure over a wider temperature range.")
+    Ta, ka = np.asarray(Texp, float), np.asarray(kexp, float)
+    if len(ka) >= 4 and np.argmin(ka) < len(ka) - 1 and ka[-1] > 1.08 * ka.min() and Ta[-1] > Ta[np.argmin(ka)]:
+        notes.append(f"WARNING [{name}]: measured kappa_L rises again above {Ta[np.argmin(ka)]:.0f} K (minimum {ka.min():.3g}, last point {ka[-1]:.3g} W/mK). "
+                     f"This is usually a bipolar contribution or a phase transition - a Debye-Callaway model without it cannot follow the upturn. "
+                     f"Restrict the fit to the lower temperatures or use data from a single phase.")
     NEEDS = {"NI": "f_incl, r_incl_nm, rho_matrix, rho_incl", "VAC": "f_vac (or carrier density n_cm3 / Hall data)", "DC": "ND_cm2 (dislocation density)",
              "DS": "ND_cm2, BD_nm, gamma_G", "SF": "d_SF_nm (fault spacing)", "RES": "nu0_THz (resonance frequency)", "EP": "carrier density n_cm3 or Hall data (RH_cm3C)"}
     for m_ in MECHS:
@@ -1307,7 +1396,7 @@ DEFAULT_STYLE = {
     "palette": list(COLORS), "mech_colors": dict(MECH_DARK), "sample_colors": {}, "hide_layers": [],
     "g1_w": 6.6, "g1_h": 4.8, "g1_title": "", "g1_xlabel": "Temperature (K)", "g1_ylabel": r"$\kappa_{lattice}$ (W m$^{-1}$ K$^{-1}$)",
     "g1_meas_lw": 2.2, "g1_model_lw": 1.3, "g1_ms": 6.0, "g1_dashed": True, "g1_markers": True, "g1_r2": True,
-    "g1_xmin": None, "g1_xmax": None, "g1_ymin": 0.0, "g1_ymax": None, "g1_legend": "best", "g1_legend_frame": False,
+    "g1_resid": False, "g1_xmin": None, "g1_xmax": None, "g1_ymin": 0.0, "g1_ymax": None, "g1_legend": "best", "g1_legend_frame": False,
     "g2_w": 7.2, "g2_h": 4.8, "g2_title": "", "g2_xlabel": "Frequency (THz)", "g2_ylabel": r"$\kappa_s$ (W m$^{-1}$ K$^{-1}$ THz$^{-1}$)",
     "g2_y2label": r"% of total $\kappa_L$ (cumulative)", "g2_line_lw": 1.8, "g2_fill": True, "g2_fill_alpha": 0.95, "g2_fill_mix": 0.78,
     "g2_cum": True, "g2_cum_color": "#ff7f0e", "g2_cum_lw": 1.2, "g2_star": 9.0, "g2_marks": True, "g2_cross": True, "g2_inactive": True,
@@ -1393,7 +1482,18 @@ def draw_overview(fig, results, st, title=None):
     with _m.rc_context({"font.family": st["font"]}):
         fig.clear()
         fig.set_facecolor(st["bg"])
-        ax = fig.add_subplot(111)
+        if st.get("g1_resid"):
+            ax, axr = fig.subplots(2, 1, sharex=True, gridspec_kw={"height_ratios": [3.2, 1], "hspace": 0.08})
+            axr.axhline(0, color=st["fg"], lw=0.8)
+            for i, R in enumerate(results):
+                c = st["sample_colors"].get(R["name"], st["palette"][i % len(st["palette"])])
+                axr.plot(R["Texp"], (np.asarray(R["kexp_model"]) / np.asarray(R["kexp"]) - 1) * 100, "o-", color=c, ms=4, lw=0.9)
+            axr.set_ylabel("Model - meas. (%)", fontsize=max(st["fs_label"] - 2, 6))
+            axr.set_xlabel(st["g1_xlabel"], fontsize=st["fs_label"])
+            _style_axes(axr, st)
+        else:
+            ax = fig.add_subplot(111)
+            axr = None
         handles = []
         for i, R in enumerate(results):
             c = st["sample_colors"].get(R["name"], st["palette"][i % len(st["palette"])])
@@ -1406,17 +1506,99 @@ def draw_overview(fig, results, st, title=None):
         handles += [Line2D([0], [0], color=st["fg"], lw=st["g1_meas_lw"], label="Measured"),
                     Line2D([0], [0], color=st["fg"], lw=st["g1_model_lw"], ls="--" if st["g1_dashed"] else "-", marker="o" if st["g1_markers"] else None,
                            ms=5, label="Debye-Callaway model")]
-        ax.set_xlabel(st["g1_xlabel"], fontsize=st["fs_label"])
+        if axr is None:
+            ax.set_xlabel(st["g1_xlabel"], fontsize=st["fs_label"])
+        else:
+            ax.tick_params(labelbottom=False)
         ax.set_ylabel(st["g1_ylabel"], fontsize=st["fs_label"])
         ax.set_xlim(st["g1_xmin"], st["g1_xmax"])
         ax.set_ylim(st["g1_ymin"], st["g1_ymax"])
         _style_axes(ax, st)
-        _place_legend(ax, handles, st["g1_legend"], st, frame=st["g1_legend_frame"], below_dy=-0.15)
+        _place_legend(ax, handles, st["g1_legend"], st, frame=st["g1_legend_frame"], below_dy=-0.15 if axr is None else -0.05)
         t = st["g1_title"] or title
         if t:
             ax.set_title(t, fontsize=st["fs_title"])
+        if axr is None:
+            fig.tight_layout()
+    return ax
+
+
+def draw_compare(fig, results, st):
+    """Which mechanism lowers kappa_L how much, sample by sample: grouped bars of the mean % of kappa removed by each active channel
+    (left) and kappa_L at the middle temperature of the common range (right)."""
+    import matplotlib as _m
+    with _m.rc_context({"font.family": st["font"]}):
+        fig.clear()
+        fig.set_facecolor(st["bg"])
+        ax, ax2 = fig.subplots(1, 2, gridspec_kw={"width_ratios": [2.6, 1]})
+        mechs = [m for m in MECHS if any(m in R["contrib_mean"] for R in results) and m not in st["hide_layers"]]
+        n, w = len(results), 0.8 / max(len(results), 1)
+        for i, R in enumerate(results):
+            c = st["sample_colors"].get(R["name"], st["palette"][i % len(st["palette"])])
+            vals = [R["contrib_mean"].get(m, 0.0) for m in mechs]
+            ax.bar(np.arange(len(mechs)) + (i - (n - 1) / 2) * w, vals, w * 0.92, color=c, label=R["name"], edgecolor=st["bg"], lw=0.5)
+        ax.set_xticks(np.arange(len(mechs)))
+        ax.set_xticklabels(mechs, fontsize=st["fs_tick"])
+        ax.set_ylabel("Mean % of $\\kappa_L$ removed by the channel", fontsize=st["fs_label"])
+        ax.set_title("Contribution of each mechanism", fontsize=st["fs_title"])
+        _style_axes(ax, st)
+        if n > 1:
+            ax.legend(fontsize=st["fs_legend"], frameon=st["g1_legend_frame"], labelcolor=st["fg"])
+        Tlo, Thi = max(R["Texp"].min() for R in results), min(R["Texp"].max() for R in results)
+        if Thi < Tlo:
+            Tlo, Thi = min(R["Texp"].min() for R in results), max(R["Texp"].max() for R in results)
+        Tm = 0.5 * (Tlo + Thi)
+        meas = [float(np.interp(Tm, R["Texp"], R["kexp"])) for R in results]
+        mod = [float(np.interp(Tm, R["Tg"], R["kfull"])) for R in results]
+        x = np.arange(n)
+        cols = [st["sample_colors"].get(R["name"], st["palette"][i % len(st["palette"])]) for i, R in enumerate(results)]
+        ax2.bar(x - 0.2, meas, 0.38, color=cols, edgecolor=st["bg"], label="Measured")
+        ax2.bar(x + 0.2, mod, 0.38, color=cols, alpha=0.5, hatch="//", edgecolor=st["fg"], lw=0.4, label="Model")
+        ax2.set_xticks(x)
+        ax2.set_xticklabels([R["name"] for R in results], rotation=30, ha="right", fontsize=st["fs_tick"] - 1)
+        ax2.set_ylabel("$\\kappa_L$ at %.0f K (W m$^{-1}$ K$^{-1}$)" % Tm, fontsize=st["fs_label"])
+        ax2.set_title("Measured vs model", fontsize=st["fs_title"])
+        _style_axes(ax2, st)
         fig.tight_layout()
     return ax
+
+
+def export_graph_data(results, folder):
+    """CSV files with the numbers behind every graph, for re-plotting in Origin / Excel."""
+    import os
+    os.makedirs(folder, exist_ok=True)
+    out = []
+    rows = []
+    for R in results:
+        for t, km, mm in zip(R["Texp"], R["kexp"], R["kexp_model"]):
+            rows.append(dict(Sample=R["name"], T_K=t, kappa_L_measured=km, kappa_L_model=mm, residual_pct=(mm / km - 1) * 100))
+    f = os.path.join(folder, "Graph1_kappa_vs_T.csv"); pd.DataFrame(rows).to_csv(f, index=False); out.append(f)
+    for R in results:
+        L = R["lay"]
+        d = {"frequency_THz": L["nu"]}
+        for nm, _mm, y in L["layers"]:
+            d["kappa_s_layer_" + str(nm)] = y
+        d["kappa_s_full"] = L["full"]
+        d["cumulative_pct"] = L["pct"]
+        safe = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in str(R["name"]))
+        f = os.path.join(folder, f"Graph2_spectral_{safe}.csv"); pd.DataFrame(d).to_csv(f, index=False); out.append(f)
+    rows = [dict(Sample=R["name"], **{m: R["contrib_mean"].get(m, float("nan")) for m in MECHS}) for R in results]
+    f = os.path.join(folder, "Mechanism_contribution_pct.csv"); pd.DataFrame(rows).to_csv(f, index=False); out.append(f)
+    rows = []
+    for R in results:
+        for kk, d in ((R["fitinfo"] or {}).get("unc") or {}).items():
+            rows.append(dict(Sample=R["name"], Parameter=kk, Value=d["value"], Low=d["low"], High=d["high"], Status=d["status"]))
+    if rows:
+        f = os.path.join(folder, "Fitted_parameters_with_uncertainty.csv"); pd.DataFrame(rows).to_csv(f, index=False); out.append(f)
+    return out
+
+
+def plot_compare(results, path, style=None):
+    from matplotlib.figure import Figure
+    st = style or make_style("Classic")
+    fig = Figure(figsize=(9.5, 4.6))
+    draw_compare(fig, results, st)
+    fig.savefig(path, dpi=st["dpi"], facecolor=st["bg"], bbox_inches="tight")
 
 
 def draw_spectral(fig, R, st):
@@ -1912,6 +2094,33 @@ def write_workbook(path, results, pairs_res, trans_out, settings, notes, img_dir
             if ("trans_" + name) in imgs:
                 ws.insert_image(row, 0, imgs["trans_" + name], {"x_scale": 0.8, "y_scale": 0.8})
                 row += 19
+
+    # --- Fit uncertainty
+    ws = wb.add_worksheet("Fit_uncertainty")
+    ws.set_column(0, 0, 26); ws.set_column(1, 1, 10); ws.set_column(2, 5, 14); ws.set_column(6, 6, 90)
+    ws.write(0, 0, "Fitted parameters with 1-sigma ranges (linearised least squares)", F["title"])
+    ws.write(1, 0, "'free' = the data cannot determine the value; 'at bound' = sits on the edge of its allowed range; 'n/a' = no spare data points. Correlated pairs cannot be separated by these data.", F["cap"])
+    for j, hd in enumerate(["Sample", "Parameter", "Value", "Lower (-1 sigma)", "Upper (+1 sigma)", "Status", "Comment"]):
+        ws.write(3, j, hd, F["h"])
+    rr = 4
+    for R in results:
+        fi = R["fitinfo"]
+        if not fi or not fi.get("unc"):
+            continue
+        for kk, d in fi["unc"].items():
+            ws.write(rr, 0, R["name"], F["t"]); ws.write(rr, 1, kk, F["t"])
+            for j, key in ((2, "value"), (3, "low"), (4, "high")):
+                if d.get(key) is None:
+                    ws.write(rr, j, "-", F["t"])
+                else:
+                    ws.write_number(rr, j, d[key], F["sci"] if (abs(d[key]) < 1e-2 or abs(d[key]) > 1e5) and d[key] != 0 else F["n"])
+            ws.write(rr, 5, d["status"], F["ok"] if d["status"] == "ok" else F["warn"]); ws.write(rr, 6, d["note"], F["t"])
+            rr += 1
+        for a_, b_, c_ in fi.get("corr_pairs", []):
+            ws.write(rr, 0, R["name"], F["t"]); ws.write(rr, 1, f"{a_} / {b_}", F["t"]); ws.write(rr, 5, "correlated", F["warn"])
+            ws.write(rr, 6, f"correlation {c_:+.2f}: cannot be separated", F["t"]); rr += 1
+    if rr == 4:
+        ws.write(4, 0, "No parameters were fitted.", F["t"])
 
     # --- Notes
     ws = wb.add_worksheet("Notes")
