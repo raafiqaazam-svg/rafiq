@@ -1,19 +1,20 @@
-; Inno Setup script - builds DebyeCallawaySetup.exe (run build_windows.bat first)
+; Inno Setup script - builds AzDebyeSetup.exe (run build_windows.bat first)
 [Setup]
-AppName=Debye-Callaway Studio
-AppVersion=1.3
-DefaultDirName={autopf}\DebyeCallawayStudio
-DefaultGroupName=Debye-Callaway Studio
-OutputBaseFilename=DebyeCallawaySetup
+AppName=AzDebye
+AppVersion=1.4
+AppPublisher=Azam
+DefaultDirName={autopf}\AzDebye
+DefaultGroupName=AzDebye
+OutputBaseFilename=AzDebyeSetup
 SetupIconFile=icon.ico
 WizardStyle=modern
 Compression=lzma
 SolidCompression=yes
 [Files]
-Source: "dist\DebyeCallawayStudio\*"; DestDir: "{app}"; Flags: recursesubdirs
+Source: "dist\AzDebye\*"; DestDir: "{app}"; Flags: recursesubdirs
 Source: "examples\*"; DestDir: "{app}\examples"
 [Icons]
-Name: "{group}\Debye-Callaway Studio"; Filename: "{app}\DebyeCallawayStudio.exe"
-Name: "{commondesktop}\Debye-Callaway Studio"; Filename: "{app}\DebyeCallawayStudio.exe"
+Name: "{group}\AzDebye"; Filename: "{app}\AzDebye.exe"
+Name: "{commondesktop}\AzDebye"; Filename: "{app}\AzDebye.exe"
 [Run]
-Filename: "{app}\DebyeCallawayStudio.exe"; Description: "Start Debye-Callaway Studio"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\AzDebye.exe"; Description: "Start AzDebye"; Flags: nowait postinstall skipifsilent

@@ -1,5 +1,5 @@
 """
-dc_import - smart importer for Debye-Callaway Studio.
+dc_import - smart importer for AzDebye.
 
 Reads almost any table of measured thermoelectric data (Excel .xlsx/.xlsm/.xls/.ods, CSV/TSV/TXT) WITHOUT a fixed template:
   * finds the header row (title lines, unit rows and comment rows above / below it are skipped),

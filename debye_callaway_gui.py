@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Debye-Callaway Studio  -  desktop program (VESTA-style window) around debye_callaway_tool.py
+AzDebye  -  desktop program (VESTA-style window) around debye_callaway_tool.py
 
   1. Open an input file (Excel / CSV, or drop it on the window)  -> the data check appears, the fit runs.
   2. Graph 1 / Graph 2 are LIVE graphs: the "Style editor" panel on the right changes colours, lines, fonts,
@@ -412,12 +412,12 @@ class ImportDialog(QDialog):
 class Main(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Debye-Callaway Studio")
+        self.setWindowTitle("AzDebye 1.4  -  Debye-Callaway lattice thermal conductivity")
         self.resize(1500, 860)
         self.inp = None
         self.meta = None
         self.result = None
-        self.workdir = tempfile.mkdtemp(prefix="dcstudio_")
+        self.workdir = tempfile.mkdtemp(prefix="azdebye_")
         self.worker = None
         self.mech_boxes = {}
         self.extra = {}
@@ -817,7 +817,7 @@ class Main(QMainWindow):
             self.load(p)
 
     def about(self):
-        QMessageBox.information(self, "Input format",
+        QMessageBox.information(self, "About AzDebye 1.4 / input format",
             "EASIEST: one sheet (or one CSV file), one row per sample and temperature:\n"
             "Formula, Density_gcm3, T_K, kappa_total_WmK, sigma_Scm, Seebeck_uVK  (+ vL_ms, vT_ms, L_um, RH_cm3C, Sample).\n"
             "See the README sheet of the template.\n\n"

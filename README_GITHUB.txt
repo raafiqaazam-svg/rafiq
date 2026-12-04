@@ -5,4 +5,4 @@ BUILD THE SETUP.EXE ON GITHUB (no Python needed on your PC)
 3. Add file > Create new file. In the name box type:  .github/workflows/build-windows.yml
    Paste the full text of build-windows.yml into it. Commit.
 4. Open the Actions tab > "Build Windows Setup" > Run workflow. Wait ~10 minutes (green tick).
-5. Open the finished run > Artifacts > DebyeCallawaySetup > download. Unzip -> DebyeCallawaySetup.exe. Double-click to install.
+5. Open the finished run > Artifacts > AzDebyeSetup > download. Unzip -> AzDebyeSetup.exe. Double-click to install.
