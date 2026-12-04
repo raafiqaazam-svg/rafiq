@@ -1,0 +1,41 @@
+name: Build Windows Setup
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Install packages
+        run: python -m pip install PySide6 numpy pandas scipy matplotlib openpyxl xlsxwriter pyinstaller
+      - name: Build program
+        run: python -m PyInstaller --noconfirm --noconsole --name DebyeCallawayStudio --icon icon.ico --hidden-import xlsxwriter --hidden-import openpyxl --exclude-module tkinter --exclude-module pkg_resources --exclude-module setuptools debye_callaway_gui.py
+      - name: Test the built program (headless run of the Ag2Se demo)
+        shell: cmd
+        run: |
+          set QT_QPA_PLATFORM=offscreen
+          dist\DebyeCallawayStudio\DebyeCallawayStudio.exe --run examples\Ag2Se_input_DEMO_synthetic.xlsx test_out.xlsx
+          if not exist test_out.xlsx exit /b 1
+      - name: Build installer
+        shell: cmd
+        run: '"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DebyeCallawaySetup
+          path: Output/DebyeCallawaySetup.exe
+      - name: Publish release (so the Setup.exe has a plain download link)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: setup-build-${{ github.run_number }}
+          name: Debye-Callaway Studio Setup (build ${{ github.run_number }})
+          files: Output/DebyeCallawaySetup.exe
