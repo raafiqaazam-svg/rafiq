@@ -408,11 +408,220 @@ class ImportDialog(QDialog):
         self.accept()
 
 
+
+# ============================================================================ slider explorer
+import math
+import numpy as np
+from PySide6.QtWidgets import QSlider
+
+# mechanism -> [(E key, label, low, high, scale)]
+SLIDER_DEFS = {
+    "N":   [("NP", "N-process strength", 1e-32, 1e-18, "log")],
+    "U":   [("Um", "Umklapp strength", 1e-24, 1e-15, "log")],
+    "B":   [("L_um", "Grain size L (um)", 0.01, 1000.0, "log")],
+    "PD":  [("Gamma", "Point-defect Gamma", 1e-5, 1.0, "log")],
+    "EP":  [("Ceph", "Electron-phonon strength", 1e-46, 1e-30, "log")],
+    "NI":  [("Anano", "Inclusion strength", 1e-56, 1e-40, "log"), ("f_incl", "Inclusion fraction", 1e-4, 0.3, "log"),
+            ("r_incl_nm", "Inclusion radius (nm)", 0.5, 2000.0, "log")],
+    "VAC": [("s2", "Vacancy strength s2", 0.0, 2.0, "lin"), ("fvac", "Vacancy fraction", 1e-5, 0.2, "log")],
+    "DC":  [("ND_cm2", "Dislocation density (cm-2)", 1e6, 1e13, "log")],
+    "DS":  [("A", "Strain strength A", 0.0, 10.0, "lin"), ("BD_nm", "Burgers vector (nm)", 0.05, 2.0, "lin"),
+            ("gamma_G", "Gruneisen parameter", 0.1, 5.0, "lin")],
+    "SF":  [("A_SF", "Fault reflection A_SF", 0.0, 1.0, "lin"), ("d_SF_nm", "Fault spacing (nm)", 1.0, 2000.0, "log")],
+    "RES": [("CR", "Resonance strength", 1e5, 1e13, "log"), ("nu0_THz", "Resonance frequency (THz)", 0.1, 10.0, "lin")],
+    "FP":  [("B4", "Four-phonon strength", 1e-26, 1e-17, "log")],
+}
+
+
+class ExplorePanel(QWidget):
+    """Move a parameter -> the kappa_L(T) curve and R2 update at once. Starts from the fitted values."""
+    N_STEPS = 1000
+
+    def __init__(self, get_style):
+        super().__init__()
+        self.get_style = get_style
+        self.R = None
+        self.E0 = None
+        self.rows = {}           # key -> (slider, edit, lo, hi, scale)
+        self.mech_cb = {}
+        self.fig = Figure(figsize=(6, 4), dpi=100)
+        self.canvas = Canvas(self.fig)
+        self.bar = Toolbar(self.canvas, self)
+        lay = QHBoxLayout(self)
+        left = QVBoxLayout()
+        top = QHBoxLayout()
+        top.addWidget(QLabel("Sample:"))
+        self.combo = QComboBox(); self.combo.currentTextChanged.connect(self._pick)
+        top.addWidget(self.combo, 1)
+        left.addLayout(top)
+        self.box = QWidget(); self.form = QVBoxLayout(self.box)
+        sc = QScrollArea(); sc.setWidget(self.box); sc.setWidgetResizable(True); sc.setMinimumWidth(430)
+        left.addWidget(sc, 1)
+        self.r2 = QLabel(""); self.r2.setStyleSheet("font-weight:bold;")
+        left.addWidget(self.r2)
+        row = QHBoxLayout()
+        b1 = QPushButton("Reset to fitted values"); b1.clicked.connect(self.reset)
+        b2 = QPushButton("Copy values"); b2.clicked.connect(self.copy_values)
+        row.addWidget(b1); row.addWidget(b2)
+        left.addLayout(row)
+        lay.addLayout(left)
+        right = QVBoxLayout(); right.addWidget(self.bar); right.addWidget(self.canvas, 1)
+        lay.addLayout(right, 1)
+        self.results = []
+
+    # ---- data
+    def set_results(self, results):
+        self.results = results
+        self.combo.blockSignals(True); self.combo.clear(); self.combo.addItems([R["name"] for R in results]); self.combo.blockSignals(False)
+        if results:
+            self._pick(results[0]["name"])
+
+    def _pick(self, name):
+        for R in self.results:
+            if R["name"] == name:
+                self.R = R
+                self.E0 = dict(R["E"])
+                self.E = dict(R["E"])
+                self.active = list(R["active"])
+                self._build()
+                self.update_plot()
+                return
+
+    def _build(self):
+        while self.form.count():
+            it = self.form.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        self.rows, self.mech_cb = {}, {}
+        for m in T.MECHS:
+            if m not in self.R["active"]:
+                continue
+            g = QGroupBox(f"{m}  {T.MECH_NAMES[m]}")
+            g.setCheckable(True); g.setChecked(True)
+            g.toggled.connect(lambda on, mm=m: self._toggle(mm, on))
+            self.mech_cb[m] = g
+            gl = QGridLayout(g)
+            r = 0
+            for key, lab, lo, hi, sc in SLIDER_DEFS.get(m, []):
+                if key in self.rows or self.E0.get(key) is None:
+                    continue
+                try:
+                    v0 = float(self.E0[key])
+                except (TypeError, ValueError):
+                    continue
+                if v0 > 0 or sc != "log":
+                    lo, hi = (min(lo, v0), max(hi, v0))
+                sl = QSlider(Qt.Horizontal); sl.setRange(0, self.N_STEPS)
+                ed = QLineEdit(); ed.setMaximumWidth(90)
+                self.rows[key] = (sl, ed, lo, hi, sc)
+                self._set_widgets(key, v0)
+                sl.valueChanged.connect(lambda pos, k=key: self._moved(k, pos))
+                ed.editingFinished.connect(lambda k=key: self._typed(k))
+                gl.addWidget(QLabel(lab), r, 0, 1, 2)
+                gl.addWidget(sl, r + 1, 0)
+                gl.addWidget(ed, r + 1, 1)
+                r += 2
+            if r == 0:
+                gl.addWidget(QLabel("(no adjustable inputs)"), 0, 0)
+            self.form.addWidget(g)
+        self.form.addStretch(1)
+
+    # ---- slider <-> value
+    def _pos_to_val(self, key, pos):
+        _s, _e, lo, hi, sc = self.rows[key]
+        f = pos / self.N_STEPS
+        return 10 ** (math.log10(lo) + f * (math.log10(hi) - math.log10(lo))) if sc == "log" else lo + f * (hi - lo)
+
+    def _val_to_pos(self, key, v):
+        _s, _e, lo, hi, sc = self.rows[key]
+        if sc == "log":
+            f = (math.log10(max(v, lo)) - math.log10(lo)) / (math.log10(hi) - math.log10(lo))
+        else:
+            f = (v - lo) / (hi - lo)
+        return int(round(min(max(f, 0.0), 1.0) * self.N_STEPS))
+
+    def _set_widgets(self, key, v):
+        sl, ed, *_ = self.rows[key]
+        sl.blockSignals(True); sl.setValue(self._val_to_pos(key, v)); sl.blockSignals(False)
+        ed.setText(f"{v:.4g}")
+
+    def _moved(self, key, pos):
+        v = self._pos_to_val(key, pos)
+        self.rows[key][1].setText(f"{v:.4g}")
+        self._apply(key, v)
+
+    def _typed(self, key):
+        try:
+            v = float(self.rows[key][1].text())
+        except ValueError:
+            return
+        self._set_widgets(key, v)
+        self._apply(key, v)
+
+    def _apply(self, key, v):
+        self.E[key] = v
+        if key in ("f_incl", "rho_matrix", "rho_incl") or key == "rho_c":
+            pass
+        self.update_plot()
+
+    def _toggle(self, m, on):
+        if on and m not in self.active:
+            self.active.append(m)
+        if not on and m in self.active:
+            self.active.remove(m)
+        self.update_plot()
+
+    def reset(self):
+        self.E = dict(self.E0)
+        self.active = list(self.R["active"])
+        for k in self.rows:
+            self._set_widgets(k, float(self.E0[k]))
+        for m, g in self.mech_cb.items():
+            g.blockSignals(True); g.setChecked(True); g.blockSignals(False)
+        self.update_plot()
+
+    def copy_values(self):
+        txt = "\n".join(f"{k} = {float(self.E[k]):.6g}" for k in self.rows) + "\nactive: " + "+".join(self.active)
+        QApplication.clipboard().setText(txt)
+
+    # ---- plot
+    def update_plot(self):
+        if self.R is None:
+            return
+        R, st = self.R, self.get_style()
+        try:
+            Tg = R["Tg"]
+            k_live = T.kappa_T(self.E, Tg, self.active)
+            k_live_exp = T.kappa_T(self.E, R["Texp"], self.active)
+        except Exception as e:
+            self.r2.setText(f"Model cannot be evaluated: {e}")
+            return
+        stt = T.fit_stats(R["kexp"], k_live_exp)
+        self.r2.setText(f"Live model:  R2 = {stt['r2']:.4f}   RMSE = {stt['rmse']:.3g} W/mK     (fitted: R2 = {R['stats']['r2']:.4f})")
+        import matplotlib as _m
+        with _m.rc_context({"font.family": st["font"]}):
+            self.fig.clear()
+            self.fig.set_facecolor(st["bg"])
+            ax = self.fig.add_subplot(111)
+            ax.plot(R["Texp"], R["kexp"], "o", color=st["fg"], ms=6, label="Measured")
+            ax.plot(R["Tg"], R["kfull"], "--", color="#888888", lw=1.3, label="Fitted model")
+            c = st["palette"][0]
+            ax.plot(Tg, k_live, "-", color=c, lw=2.2, label="Live (sliders)")
+            ax.set_xlabel(st["g1_xlabel"], fontsize=st["fs_label"])
+            ax.set_ylabel(st["g1_ylabel"], fontsize=st["fs_label"])
+            ax.set_ylim(0, None)
+            T._style_axes(ax, st)
+            ax.legend(fontsize=st["fs_legend"], frameon=False, labelcolor=st["fg"])
+            ax.set_title(f"{R['name']}  -  active: {'+'.join(self.active)}", fontsize=st["fs_title"])
+            self.fig.tight_layout()
+        self.canvas.draw_idle()
+
+
 # ============================================================================ main window
 class Main(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("AzDebye 1.4  -  Debye-Callaway lattice thermal conductivity")
+        self.setWindowTitle("AzDebye 1.5  -  Debye-Callaway lattice thermal conductivity")
         self.resize(1500, 860)
         self.inp = None
         self.meta = None
@@ -533,6 +742,8 @@ class Main(QMainWindow):
         self.tabs.addTab(self.g1, "Graph 1: kappa_L model vs experiment")
         self.tabs.addTab(self.g2, "Graph 2: kappa_s(freq) + cumulative %")
         self.tabs.addTab(self.g3, "Compare samples")
+        self.explore = ExplorePanel(lambda: self.editor.style)
+        self.tabs.addTab(self.explore, "Explore (sliders)")
         self.tabs.addTab(self.table, "Fit results")
         self.tabs.addTab(self.unc_tab, "Parameters +/- error")
         self.tabs.addTab(self.data_tab, "Input data")
@@ -548,6 +759,7 @@ class Main(QMainWindow):
             self.g1.canvas.draw_idle()
             T.draw_compare(self.g3.fig, self.result["results"], st)
             self.g3.canvas.draw_idle()
+            self.explore.update_plot()
             R = self.current_R()
             if R is not None:
                 T.draw_spectral(self.g2.fig, R, st)
@@ -728,6 +940,7 @@ class Main(QMainWindow):
                     if it:
                         it.setBackground(bad)
         self.editor.set_samples(names)
+        self.explore.set_results(res["results"])
         self.redraw()
         self.tabs.setCurrentIndex(0)
         msg = "Done. Style editor (right) changes the graphs live; File > Save results exports everything."
@@ -817,7 +1030,7 @@ class Main(QMainWindow):
             self.load(p)
 
     def about(self):
-        QMessageBox.information(self, "About AzDebye 1.4 / input format",
+        QMessageBox.information(self, "About AzDebye 1.5 / input format",
             "EASIEST: one sheet (or one CSV file), one row per sample and temperature:\n"
             "Formula, Density_gcm3, T_K, kappa_total_WmK, sigma_Scm, Seebeck_uVK  (+ vL_ms, vT_ms, L_um, RH_cm3C, Sample).\n"
             "See the README sheet of the template.\n\n"

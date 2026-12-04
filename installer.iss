@@ -1,7 +1,7 @@
 ; Inno Setup script - builds AzDebyeSetup.exe (run build_windows.bat first)
 [Setup]
 AppName=AzDebye
-AppVersion=1.4
+AppVersion=1.5
 AppPublisher=Azam
 DefaultDirName={autopf}\AzDebye
 DefaultGroupName=AzDebye
