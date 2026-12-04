@@ -601,7 +601,11 @@ def _read_simple(xl, path):
         d["N_atoms_cell"] = g(row, "N_atoms_cell", 15)
         d["V_cell_A3"] = g(row, "V_cell_A3")
         vL, vT = g(row, "vL_ms"), g(row, "vT_ms")
-        if vL is None or vT is None:
+        if (vL is None or vT is None) and g(row, "vs_ms") is not None:
+            d["vs_ms"] = g(row, "vs_ms")
+            vL, vT = None, None
+            notes.append(f"[{name}] only the average sound velocity vs_ms was given: vL/vT = 1.8 assumed for kappa_min only.")
+        elif vL is None or vT is None:
             vL, vT = 2900.0, 1700.0
             notes.append(f"[{name}] sound velocities not given -> Bi2Te3-family values vL=2900, vT=1700 m/s used (affects Theta_D and kappa_min).")
         d["vL_ms"], d["vT_ms"] = vL, vT
@@ -662,21 +666,139 @@ class CsvBook:
 
 _DATA_COLS = ("t_k", "kappa_total_wmk", "sigma_scm", "seebeck_uvk", "rh_cm3c", "kappa_latt_wmk")
 
+# column-name tolerance: many spellings -> (canonical name, unit factor)
+_ALIASES = {
+    "sample": ("sample", 1), "name": ("sample", 1), "samplename": ("sample", 1), "id": ("sample", 1),
+    "formula": ("formula", 1), "composition": ("formula", 1), "sites": ("sites", 1),
+    "density": ("density_gcm3", 1), "densitygcm3": ("density_gcm3", 1), "rho": ("density_gcm3", 1), "densityg": ("density_gcm3", 1),
+    "vcella3": ("v_cell_a3", 1), "vcell": ("v_cell_a3", 1), "cellvolume": ("v_cell_a3", 1),
+    "natomscell": ("n_atoms_cell", 1), "natoms": ("n_atoms_cell", 1),
+    "vlms": ("vl_ms", 1), "vl": ("vl_ms", 1), "vtms": ("vt_ms", 1), "vt": ("vt_ms", 1), "vsms": ("vs_ms", 1), "vs": ("vs_ms", 1),
+    "lum": ("l_um", 1), "grainsize": ("l_um", 1), "grainsizeum": ("l_um", 1), "grain": ("l_um", 1),
+    "tk": ("t_k", 1), "t": ("t_k", 1), "temperature": ("t_k", 1), "temp": ("t_k", 1), "temperaturek": ("t_k", 1), "tempk": ("t_k", 1),
+    "kappatotalwmk": ("kappa_total_wmk", 1), "kappa": ("kappa_total_wmk", 1), "kappatotal": ("kappa_total_wmk", 1), "kappat": ("kappa_total_wmk", 1),
+    "ktotal": ("kappa_total_wmk", 1), "k": ("kappa_total_wmk", 1), "thermalconductivity": ("kappa_total_wmk", 1), "κ": ("kappa_total_wmk", 1), "kappawmk": ("kappa_total_wmk", 1),
+    "sigmascm": ("sigma_scm", 1), "sigma": ("sigma_scm", 1), "σ": ("sigma_scm", 1), "conductivity": ("sigma_scm", 1), "electricalconductivity": ("sigma_scm", 1),
+    "sigmasm": ("sigma_scm", 0.01), "sigmasperm": ("sigma_scm", 0.01),
+    "seebeckuvk": ("seebeck_uvk", 1), "seebeck": ("seebeck_uvk", 1), "s": ("seebeck_uvk", 1), "alpha": ("seebeck_uvk", 1), "seebeckcoefficient": ("seebeck_uvk", 1),
+    "seebeckvk": ("seebeck_uvk", 1e6), "seebeckmvk": ("seebeck_uvk", 1e3),
+    "rhcm3c": ("rh_cm3c", 1), "rh": ("rh_cm3c", 1), "hall": ("rh_cm3c", 1), "hallcoefficient": ("rh_cm3c", 1), "rhm3c": ("rh_cm3c", 1e6),
+    "kappalattwmk": ("kappa_latt_wmk", 1), "kappalatt": ("kappa_latt_wmk", 1), "kappal": ("kappa_latt_wmk", 1),
+    "kappalattice": ("kappa_latt_wmk", 1), "klattice": ("kappa_latt_wmk", 1), "kl": ("kappa_latt_wmk", 1),
+}
+_ANIONS = {"O", "S", "Se", "Te", "F", "Cl", "Br", "I", "N"}
+
+
+def _unit_factor(canon, unit):
+    u = _re.sub(r"[\s\u00b7]", "", str(unit).lower()).replace("μ", "u").replace("µ", "u")
+    if canon == "sigma_scm":
+        return 0.01 if ("s/m" in u and "s/cm" not in u) else 1.0
+    if canon == "seebeck_uvk":
+        if "mv/k" in u:
+            return 1e3
+        if "uv/k" in u:
+            return 1.0
+        return 1e6 if "v/k" in u else 1.0
+    if canon == "rh_cm3c":
+        return 1e6 if ("m3/c" in u and "cm3" not in u) else 1.0
+    return 1.0
+
+
+def normalise_columns(df):
+    """Rename columns to the canonical names (any spelling in _ALIASES, units in brackets are understood) and convert units."""
+    out, seen, ren = df.copy(), set(), {}
+    for c in out.columns:
+        raw = str(c).lower().replace("μ", "u").replace("µ", "u")
+        base = _re.split(r"[\(\[]", raw)[0]
+        unit = raw[len(base):]
+        kfull = _re.sub(r"[^a-z0-9σκ]", "", raw)
+        kbase = _re.sub(r"[^a-z0-9σκ]", "", base)
+        if kfull in _ALIASES:
+            canon, fac = _ALIASES[kfull]
+        elif kbase in _ALIASES:
+            canon, fac = _ALIASES[kbase]
+            if unit:
+                fac = _unit_factor(canon, unit)
+        else:
+            continue
+        if canon in seen:
+            continue
+        seen.add(canon)
+        ren[c] = canon
+        if fac != 1:
+            out[c] = pd.to_numeric(out[c], errors="coerce") * fac
+    return out.rename(columns=ren)
+
+
+def parse_formula(text):
+    """'Pb0.98Na0.02Te' -> {'Pb':0.98,'Na':0.02,'Te':1.0}   (no brackets; use the Sites column for those)"""
+    t = str(text).strip()
+    if "(" in t or ")" in t:
+        raise ValueError(f"Formula '{t}': brackets are not allowed here - write it without brackets, or use the Sites column.")
+    pairs = _re.findall(r"([A-Z][a-z]?)\s*([0-9]*\.?[0-9]*)", t)
+    if not pairs or "".join(a + b for a, b in pairs).replace(" ", "") != t.replace(" ", ""):
+        raise ValueError(f"Formula '{t}' cannot be read. Example: Bi1.97Pb0.03Te2.7Se0.3 or Ag2Se.")
+    comp = {}
+    for el, n in pairs:
+        if el not in ELEMENTS:
+            raise ValueError(f"Formula: element '{el}' is not in the built-in table.")
+        comp[el] = comp.get(el, 0.0) + (float(n) if n else 1.0)
+    return comp
+
+
+def sites_from_formula(comp):
+    """Automatic site split: all anions (O,S,Se,Te,F,Cl,Br,I,N) on one site, everything else on a cation site."""
+    an = {e: a for e, a in comp.items() if e in _ANIONS}
+    ca = {e: a for e, a in comp.items() if e not in _ANIONS}
+    if not an or not ca:
+        raise ValueError("Formula without both a cation and an anion (O, S, Se, Te, F, Cl, Br, I, N) cannot be split into sites "
+                         "automatically - write the Sites column instead, e.g. (Mg)2(Si0.6Sn0.4)1.")
+    sites = []
+    for grp in (ca, an):
+        tot = sum(grp.values())
+        sites.append(dict(mult=tot, species=[(a / tot, ELEMENTS[e][0], ELEMENTS[e][1]) for e, a in grp.items()]))
+    return sites
+
+
+def _fill_structure(S):
+    """From Formula (+ Density) fill Sites, V_cell_A3, N_atoms_cell when the user did not write them."""
+    S = S.copy()
+    for c in ("sites", "v_cell_a3", "n_atoms_cell"):
+        if c not in S.columns:
+            S[c] = np.nan
+    S["sites"] = S["sites"].astype(object)
+    for i, row in S.iterrows():
+        f = row.get("formula")
+        if isinstance(f, str) and f.strip():
+            comp = parse_formula(f)
+            if pd.isna(row["sites"]) or not str(row["sites"]).strip():
+                sites = sites_from_formula(comp)
+                S.at[i, "sites"] = "".join("(" + "".join(f"{e}{a/ sum(g.values()):.6g}" for e, a in g.items()) + f"){sum(g.values()):.6g}"
+                                           for g in ({e: a for e, a in comp.items() if e not in _ANIONS}, {e: a for e, a in comp.items() if e in _ANIONS}))
+            nat = sum(comp.values())
+            mass = sum(ELEMENTS[e][0] * a for e, a in comp.items())
+            rho = fnum(row.get("density_gcm3"))
+            if pd.isna(row["v_cell_a3"]) and rho:
+                S.at[i, "v_cell_a3"] = mass / (rho * 6.02214076e23) * 1e24          # A^3 per formula unit
+                S.at[i, "n_atoms_cell"] = nat
+    return S
+
 
 class SingleSheetBook:
-    """ONE table: every row = one sample at one temperature (structure columns repeated on each row).
-    Columns: Sample, Sites (or x_dopant/Dopant/y_Se), V_cell_A3, N_atoms_cell, vL_ms, vT_ms, L_um,
-             T_K, kappa_total_WmK, sigma_Scm, Seebeck_uVK, RH_cm3C [, kappa_latt_WmK]"""
+    """ONE table (any column spelling): rows = measurements; columns Sample (optional), Formula or Sites, Density_gcm3 (or V_cell_A3 + N_atoms_cell),
+    vL_ms, vT_ms (or vs_ms), L_um, T_K, kappa_total_WmK, sigma_Scm, Seebeck_uVK, RH_cm3C, kappa_latt_WmK."""
     def __init__(self, df, settings_frame=None):
-        df = df.copy()
-        df.columns = [str(c).strip() for c in df.columns]
-        low = {c.lower(): c for c in df.columns}
-        self.sc = low["sample"]
-        df = df[df[self.sc].notna() & (df[self.sc].astype(str).str.strip() != "")]
-        data_cols = [self.sc] + [c for c in df.columns if c.lower() in _DATA_COLS]
-        samp_cols = [c for c in df.columns if c == self.sc or (c.lower() not in _DATA_COLS and not c.lower().startswith("unnamed"))]
-        self.frames = {"Samples": df[samp_cols].groupby(self.sc, sort=False, as_index=False).first(),
-                       "Data": df[data_cols]}
+        df = normalise_columns(df)
+        if "sample" not in df.columns:
+            df.insert(0, "sample", "Sample1")
+        df = df[df["sample"].notna() & (df["sample"].astype(str).str.strip() != "")]
+        if len(df) == 0:
+            raise ValueError("The Input sheet has headers but no data rows yet. Fill in your measurements (see the README sheet) and open it again.")
+        data_cols = ["sample"] + [c for c in df.columns if c in _DATA_COLS]
+        samp_cols = [c for c in df.columns if c == "sample" or (c not in _DATA_COLS and not str(c).lower().startswith("unnamed"))]
+        S = df[samp_cols].groupby("sample", sort=False, as_index=False).first()
+        S = _fill_structure(S).rename(columns={"sample": "Sample"})
+        self.frames = {"Samples": S, "Data": df[data_cols].rename(columns={"sample": "Sample"})}
         if settings_frame is not None:
             self.frames["Settings"] = settings_frame
         self.sheet_names = list(self.frames)
@@ -686,8 +808,12 @@ class SingleSheetBook:
 
 
 def _is_single(df):
-    low = [str(c).strip().lower() for c in df.columns]
-    return "sample" in low and "t_k" in low and "v_cell_a3" in low
+    try:
+        d = normalise_columns(df)
+    except Exception:
+        return False
+    c = set(d.columns)
+    return "t_k" in c and ("v_cell_a3" in c or "formula" in c or "sites" in c) and ("kappa_total_wmk" in c or "kappa_latt_wmk" in c)
 
 
 def read_input(path):
@@ -1932,12 +2058,63 @@ def selftest():
     print(f"  Debye T = {E['theta']:.0f} K, kappa_min(glass) = {E['kmin']:.3f} W/mK, kappa(300,600 K) = {k.round(3)} W/mK")
 
 
+def check_input(samples, trans, settings=None):
+    """Pre-flight check of the user's data. Returns a list of (level, text); level is OK / WARNING / ERROR."""
+    out = []
+    for n in samples:
+        df = trans.get(n)
+        if df is None or len(df) == 0:
+            out.append(("ERROR", f"[{n}] no measured rows found (check the T_K column and the sample name)."))
+            continue
+        low = {str(c).lower(): c for c in df.columns}
+
+        def col(name):
+            c = low.get(name)
+            return pd.to_numeric(df[c], errors="coerce").dropna() if c is not None else pd.Series(dtype=float)
+        T, kt, sg, Sb, kl = col("t_k"), col("kappa_total_wmk"), col("sigma_scm"), col("seebeck_uvk"), col("kappa_latt_wmk")
+        have_kl = len(kl) > 0
+        have_el = len(kt) > 0 and len(sg) > 0 and len(Sb) > 0
+        if len(T) < 6:
+            out.append(("WARNING", f"[{n}] only {len(T)} temperature points - at least 6 are needed for a meaningful temperature dependence."))
+        elif T.max() - T.min() < 50:
+            out.append(("WARNING", f"[{n}] temperature range is only {T.max() - T.min():.0f} K - the fit will be poorly constrained."))
+        if (T < 0).any():
+            out.append(("ERROR", f"[{n}] negative temperatures: T_K must be in kelvin (not degrees C)."))
+        if not have_kl and not have_el:
+            out.append(("ERROR", f"[{n}] cannot get kappa_L: give kappa_total + sigma + Seebeck, or give kappa_latt directly."))
+        if len(sg) and sg.median() > 5e5:
+            out.append(("WARNING", f"[{n}] sigma values are huge (median {sg.median():.3g}) - is sigma in S/m instead of S/cm?"))
+        if len(Sb) and Sb.abs().median() < 0.5:
+            out.append(("WARNING", f"[{n}] Seebeck values are tiny (median {Sb.abs().median():.3g}) - is it in V/K instead of uV/K?"))
+        if len(Sb) and Sb.abs().median() > 1500:
+            out.append(("WARNING", f"[{n}] Seebeck values are very large (median {Sb.abs().median():.3g}) - check the unit (uV/K expected)."))
+        if len(kt) and (kt.median() > 60 or kt.median() < 0.01):
+            out.append(("WARNING", f"[{n}] kappa_total median {kt.median():.3g} W/mK looks unusual - check the unit."))
+        p = samples[n]
+        if fnum(p.get("L_um")) is None:
+            out.append(("WARNING", f"[{n}] no grain size L_um: grain-boundary scattering is switched off."))
+    if not any(l == "ERROR" for l, _ in out):
+        out.insert(0, ("OK", f"{len(samples)} sample(s) read; data layout is usable."))
+    return out
+
+
+def check_file(path):
+    """Read the input and run the pre-flight check (used by the desktop program right after 'Open')."""
+    samples, comps, exp, trans, pairs, settings, bounds, notes = read_input(path)
+    return samples, trans, [("NOTE", n) for n in notes] + check_input(samples, trans, settings)
+
+
 def run_pipeline(inp, out, settings_over=None, mech_over=None, log=print):
     """Whole analysis (used by the command line and by the desktop app). Returns a dict with the results."""
     img_dir = os.path.join(os.path.dirname(os.path.abspath(out)), "output_images")
     os.makedirs(img_dir, exist_ok=True)
     log("Reading", inp)
     samples, comps, exp, trans, pairs, settings, bounds, notes = read_input(inp)
+    checks = check_input(samples, trans, settings)
+    for lvl_, msg_ in checks:
+        log(f"  check {lvl_}: {msg_}")
+        if lvl_ == "ERROR":
+            raise RuntimeError("Input check failed:\n" + "\n".join(m for l, m in checks if l == "ERROR"))
     for k_, v_ in (settings_over or {}).items():
         settings[k_] = v_
     for m_, v_ in (mech_over or {}).items():          # v_ = 0 (off) or 1 (on); None/absent = automatic
@@ -2037,7 +2214,7 @@ def run_pipeline(inp, out, settings_over=None, mech_over=None, log=print):
             log("  -", n)
 
     return dict(results=results, pairs=pairs_res, trans=trans_out, notes=notes, out=out, img_dir=img_dir, imgs=imgs,
-                settings=settings, samples=samples)
+                settings=settings, samples=samples, checks=checks)
 
 
 # ----------------------------------------------------------------------------- main

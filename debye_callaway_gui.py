@@ -86,7 +86,8 @@ class Main(QMainWindow):
         sp.setStretchFactor(1, 1)
         sp.setSizes([450, 830])
         self.setCentralWidget(sp)
-        self.statusBar().showMessage("Open an input file to begin.")
+        self.setAcceptDrops(True)
+        self.statusBar().showMessage("Open an input file (or drop it on this window) to begin.")
 
     # ---------------------------------------------------------------- menus
     def _menus(self):
@@ -124,6 +125,16 @@ class Main(QMainWindow):
         self.sample_lab = QLabel("")
         self.sample_lab.setWordWrap(True)
         gl.addWidget(self.sample_lab)
+        self.check_lab = QLabel("")
+        self.check_lab.setWordWrap(True)
+        self.check_lab.setTextFormat(Qt.RichText)
+        gl.addWidget(self.check_lab)
+        self.auto_run = QCheckBox("Run automatically after opening a file")
+        self.auto_run.setChecked(True)
+        gl.addWidget(self.auto_run)
+        hint = QLabel("Tip: you can also drag a .xlsx or .csv file onto this window.")
+        hint.setStyleSheet("color:#666;")
+        gl.addWidget(hint)
         lay.addWidget(g)
 
         g = QGroupBox("2  Phonon-scattering mechanisms")
@@ -210,6 +221,15 @@ class Main(QMainWindow):
         if p:
             self.load(p)
 
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        urls = e.mimeData().urls()
+        if urls:
+            self.load(urls[0].toLocalFile())
+
     def open_csvfile(self):
         p, _ = QFileDialog.getOpenFileName(self, "Open single-sheet CSV", "", "CSV (*.csv)")
         if p:
@@ -224,7 +244,12 @@ class Main(QMainWindow):
         self.inp = path
         self.path_lab.setText(path)
         self.sample_lab.setText("Samples: " + ", ".join(samples))
-        self.statusBar().showMessage(f"Loaded {len(samples)} sample(s). Press RUN.")
+        checks = [("NOTE", n) for n in notes] + T.check_input(samples, trans, settings)
+        col = {"OK": "#1a7f37", "NOTE": "#555", "WARNING": "#b35900", "ERROR": "#c00000"}
+        self.check_lab.setText("<br>".join(f"<span style='color:{col[l]}'><b>{l}</b> {m}</span>" for l, m in checks))
+        self.log.appendPlainText("Input check:\n" + "\n".join(f"  {l}: {m}" for l, m in checks))
+        self.statusBar().showMessage(f"Loaded {len(samples)} sample(s).")
+        has_error = any(l == "ERROR" for l, _ in checks)
         # show the measured data
         frames = [df.assign(Sample=n) for n, df in trans.items()]
         if frames:
@@ -237,6 +262,8 @@ class Main(QMainWindow):
                 sb.setValue(int(float(settings[k])))
             except Exception:
                 pass
+        if self.auto_run.isChecked() and not has_error:
+            self.run()
 
     @staticmethod
     def fill_table(tb, df, fmt="{:.4g}"):
