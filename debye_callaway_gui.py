@@ -91,7 +91,7 @@ class Main(QMainWindow):
     # ---------------------------------------------------------------- menus
     def _menus(self):
         m = self.menuBar().addMenu("&File")
-        for text, fn in (("Open input (Excel)...", self.open_excel), ("Open input (CSV folder)...", self.open_csv),
+        for text, fn in (("Open input (Excel)...", self.open_excel), ("Open input (CSV folder)...", self.open_csv), ("Open input (single CSV file)...", self.open_csvfile),
                          ("Create example input (Excel)...", self.make_xlsx), ("Create example input (CSV folder)...", self.make_csv),
                          (None, None), ("Save results (Excel + images)...", self.save_results), (None, None), ("Quit", self.close)):
             if text is None:
@@ -207,6 +207,11 @@ class Main(QMainWindow):
 
     def open_csv(self):
         p = QFileDialog.getExistingDirectory(self, "Folder with Samples.csv and Data.csv")
+        if p:
+            self.load(p)
+
+    def open_csvfile(self):
+        p, _ = QFileDialog.getOpenFileName(self, "Open single-sheet CSV", "", "CSV (*.csv)")
         if p:
             self.load(p)
 
@@ -359,7 +364,7 @@ class Main(QMainWindow):
 
     def about(self):
         QMessageBox.information(self, "Input format",
-            "Excel: sheets 'Samples' (one row per sample: composition, cell volume, velocities, grain size ...) and "
+            "EASIEST: one sheet (or one CSV file) where every row is one sample at one temperature, with columns Sample, Sites, V_cell_A3, N_atoms_cell, vL_ms, vT_ms, L_um, T_K, kappa_total_WmK, sigma_Scm, Seebeck_uVK, RH_cm3C. See the README sheet of the single-sheet template.\n\nOR Excel: sheets 'Samples' (one row per sample: composition, cell volume, velocities, grain size ...) and "
             "'Data' (Sample, T_K, kappa_total_WmK, sigma_Scm, Seebeck_uVK, RH_cm3C ...).\n\n"
             "CSV: a folder with Samples.csv and Data.csv (same columns).\n\n"
             "Use File > Create example input to get a ready-to-edit file. Only fill what you measured; blank = not used.\n\n"

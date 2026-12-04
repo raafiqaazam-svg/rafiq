@@ -660,10 +660,50 @@ class CsvBook:
         return pd.read_csv(self.files[name], header=header, sep=None, engine="python", encoding="utf-8-sig")
 
 
+_DATA_COLS = ("t_k", "kappa_total_wmk", "sigma_scm", "seebeck_uvk", "rh_cm3c", "kappa_latt_wmk")
+
+
+class SingleSheetBook:
+    """ONE table: every row = one sample at one temperature (structure columns repeated on each row).
+    Columns: Sample, Sites (or x_dopant/Dopant/y_Se), V_cell_A3, N_atoms_cell, vL_ms, vT_ms, L_um,
+             T_K, kappa_total_WmK, sigma_Scm, Seebeck_uVK, RH_cm3C [, kappa_latt_WmK]"""
+    def __init__(self, df, settings_frame=None):
+        df = df.copy()
+        df.columns = [str(c).strip() for c in df.columns]
+        low = {c.lower(): c for c in df.columns}
+        self.sc = low["sample"]
+        df = df[df[self.sc].notna() & (df[self.sc].astype(str).str.strip() != "")]
+        data_cols = [self.sc] + [c for c in df.columns if c.lower() in _DATA_COLS]
+        samp_cols = [c for c in df.columns if c == self.sc or (c.lower() not in _DATA_COLS and not c.lower().startswith("unnamed"))]
+        self.frames = {"Samples": df[samp_cols].groupby(self.sc, sort=False, as_index=False).first(),
+                       "Data": df[data_cols]}
+        if settings_frame is not None:
+            self.frames["Settings"] = settings_frame
+        self.sheet_names = list(self.frames)
+
+    def parse(self, name, header=0):
+        return self.frames[name]
+
+
+def _is_single(df):
+    low = [str(c).strip().lower() for c in df.columns]
+    return "sample" in low and "t_k" in low and "v_cell_a3" in low
+
+
 def read_input(path):
+    if os.path.isfile(path) and str(path).lower().endswith(".csv"):
+        df = pd.read_csv(path, sep=None, engine="python", encoding="utf-8-sig")
+        if _is_single(df):
+            return _read_simple(SingleSheetBook(df), path)
     if os.path.isdir(path) or str(path).lower().endswith(".csv"):
         return _read_simple(CsvBook(path), path)
     xl = pd.ExcelFile(path)
+    if "Samples" not in xl.sheet_names:
+        for sh in xl.sheet_names:
+            df = xl.parse(sh, header=0)
+            if _is_single(df):
+                st = xl.parse("Settings", header=0) if "Settings" in xl.sheet_names else None
+                return _read_simple(SingleSheetBook(df, st), path)
     if "Samples" in xl.sheet_names and "Parameters" not in xl.sheet_names:
         return _read_simple(xl, path)
     need = ["Parameters"]
