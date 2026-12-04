@@ -889,7 +889,34 @@ def _is_single(df):
     return "t_k" in c and ("v_cell_a3" in c or "formula" in c or "sites" in c) and ("kappa_total_wmk" in c or "kappa_latt_wmk" in c)
 
 
-def read_input(path):
+def read_input(path, meta=None):
+    """Read the input. First the strict layouts (template / one-sheet files with known column names); if that does not give usable samples,
+    the SMART importer (dc_import) reads almost any table by itself. `meta` = {sample: {Formula, Density_gcm3, vL_ms, vT_ms, L_um}} from the user.
+    Raises dc_import.MissingInfo (a ValueError) when only the formula / density are missing."""
+    strict_err = None
+    if not meta:
+        try:
+            out = _read_input_strict(path)
+            if out[0]:
+                return out
+            strict_err = ValueError("no usable samples")
+        except Exception as e:                       # fall through to the smart importer
+            strict_err = e
+    import dc_import
+    try:
+        res = dc_import.smart_load(path, meta=meta)
+    except dc_import.MissingInfo:
+        raise
+    except Exception as e2:
+        raise ValueError(f"{e2}" + (f"  (strict reader said: {strict_err})" if strict_err else ""))
+    out = _read_simple(SingleSheetBook(res.frame), path)
+    out[7].extend(res.all_notes())
+    if not out[0]:
+        raise ValueError("The data were read but no sample could be built - check formula and density.")
+    return out
+
+
+def _read_input_strict(path):
     if os.path.isfile(path) and str(path).lower().endswith(".csv"):
         df = pd.read_csv(path, sep=None, engine="python", encoding="utf-8-sig")
         if _is_single(df):
@@ -2466,12 +2493,12 @@ def check_file(path):
     return samples, trans, [("NOTE", n) for n in notes] + check_input(samples, trans, settings)
 
 
-def run_pipeline(inp, out, settings_over=None, mech_over=None, log=print, param_over=None):
+def run_pipeline(inp, out, settings_over=None, mech_over=None, log=print, param_over=None, meta=None):
     """Whole analysis (used by the command line and by the desktop app). Returns a dict with the results."""
     img_dir = os.path.join(os.path.dirname(os.path.abspath(out)), "output_images")
     os.makedirs(img_dir, exist_ok=True)
     log("Reading", inp)
-    samples, comps, exp, trans, pairs, settings, bounds, notes = read_input(inp)
+    samples, comps, exp, trans, pairs, settings, bounds, notes = read_input(inp, meta=meta)
     checks = check_input(samples, trans, settings)
     for lvl_, msg_ in checks:
         log(f"  check {lvl_}: {msg_}")

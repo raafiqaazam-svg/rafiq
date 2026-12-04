@@ -23,11 +23,12 @@ from PySide6.QtGui import QAction, QColor
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QFileDialog,
                                QComboBox, QSpinBox, QDoubleSpinBox, QCheckBox, QTabWidget, QTableWidget, QTableWidgetItem,
                                QPlainTextEdit, QGroupBox, QFormLayout, QProgressBar, QMessageBox, QScrollArea, QLineEdit,
-                               QSplitter, QHeaderView, QDockWidget, QColorDialog, QGridLayout)
+                               QSplitter, QHeaderView, QDockWidget, QColorDialog, QGridLayout, QDialog, QDialogButtonBox)
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as Canvas, NavigationToolbar2QT as Toolbar
 from matplotlib.figure import Figure
 
 import debye_callaway_tool as T
+import dc_import
 
 
 # ============================================================================ helpers
@@ -36,13 +37,13 @@ class Worker(QThread):
     done = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, inp, out, so, mo, po):
+    def __init__(self, inp, out, so, mo, po, meta=None):
         super().__init__()
-        self.inp, self.out, self.so, self.mo, self.po = inp, out, so, mo, po
+        self.inp, self.out, self.so, self.mo, self.po, self.meta = inp, out, so, mo, po, meta
 
     def run(self):
         try:
-            res = T.run_pipeline(self.inp, self.out, self.so, self.mo, log=lambda *a: self.line.emit(" ".join(str(x) for x in a)), param_over=self.po)
+            res = T.run_pipeline(self.inp, self.out, self.so, self.mo, log=lambda *a: self.line.emit(" ".join(str(x) for x in a)), param_over=self.po, meta=self.meta)
             self.done.emit(res)
         except Exception as e:
             self.failed.emit(f"{e}\n\n{traceback.format_exc()}")
@@ -319,6 +320,94 @@ class StyleEditor(QWidget):
             QMessageBox.warning(self, "Style file", f"Cannot read this style file: {e}")
 
 
+
+FILE_FILTER = "Data files (*.xlsx *.xlsm *.xls *.ods *.csv *.tsv *.txt *.dat);;All files (*)"
+
+
+class ImportDialog(QDialog):
+    """Shows what the importer understood and asks ONLY for the material data it cannot read from the file."""
+    FIELDS = [("Formula", "Formula *", "e.g. Pb0.98Na0.02Te"), ("Density_gcm3", "Density (g/cm3) *", "e.g. 8.1"),
+              ("vL_ms", "vL (m/s)", "optional"), ("vT_ms", "vT (m/s)", "optional"), ("L_um", "Grain size (um)", "optional")]
+
+    def __init__(self, parent, result, missing):
+        super().__init__(parent)
+        self.setWindowTitle("Import - what the program understood")
+        self.resize(900, 620)
+        self.result, self.missing = result, missing
+        lay = QVBoxLayout(self)
+        tabs = QTabWidget()
+        rep = QPlainTextEdit(); rep.setReadOnly(True)
+        txt = ["READ AUTOMATICALLY:"] + ["  " + r for r in result.report]
+        if result.assumed:
+            txt += ["", "ASSUMED (please check):"] + ["  " + a for a in result.assumed]
+        if result.warnings:
+            txt += ["", "WARNINGS:"] + ["  " + w for w in result.warnings]
+        rep.setPlainText("\n".join(txt))
+        tabs.addTab(rep, "What was understood")
+        prev = QTableWidget(); Main.fill_table(prev, result.frame[[c for c in dc_import.TIDY_COLS if result.frame[c].notna().any()]])
+        tabs.addTab(prev, "Arranged data")
+        lay.addWidget(tabs, 1)
+        box = QGroupBox("Material information the file does not contain (* = required)")
+        bl = QVBoxLayout(box)
+        bl.addWidget(QLabel("The measured data are arranged. Fill in the material once - the formula decides which atoms scatter phonons, "
+                            "the density gives the cell volume. Sound velocities and grain size are optional (defaults and warnings are used if empty)."))
+        self.tb = QTableWidget(len(result.samples), 1 + len(self.FIELDS))
+        self.tb.setHorizontalHeaderLabels(["Sample"] + [f[1] for f in self.FIELDS])
+        for i, nm in enumerate(result.samples):
+            it = QTableWidgetItem(nm); it.setFlags(Qt.ItemIsEnabled); self.tb.setItem(i, 0, it)
+            g = result.frame[result.frame["Sample"] == nm]
+            for j, (k, _lab, hint) in enumerate(self.FIELDS):
+                v = g[k].dropna().iloc[0] if (k in g.columns and g[k].notna().any()) else ""
+                cell = QTableWidgetItem(str(v)); cell.setToolTip(hint); self.tb.setItem(i, 1 + j, cell)
+        self.tb.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        bl.addWidget(self.tb)
+        row = QHBoxLayout()
+        b = QPushButton("Copy first row to all samples"); b.clicked.connect(self.copy_down); row.addWidget(b); row.addStretch(1)
+        bl.addLayout(row)
+        lay.addWidget(box)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.check); bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def copy_down(self):
+        for i in range(1, self.tb.rowCount()):
+            for j in range(1, self.tb.columnCount()):
+                src = self.tb.item(0, j)
+                self.tb.setItem(i, j, QTableWidgetItem(src.text() if src else ""))
+
+    def values(self):
+        out = {}
+        for i in range(self.tb.rowCount()):
+            d = {}
+            for j, (k, _l, _h) in enumerate(self.FIELDS):
+                t = self.tb.item(i, 1 + j).text().strip() if self.tb.item(i, 1 + j) else ""
+                if t:
+                    d[k] = t if k == "Formula" else t
+            out[self.tb.item(i, 0).text()] = d
+        return out
+
+    def check(self):
+        v = self.values()
+        for nm, d in v.items():
+            try:
+                for k in ("Density_gcm3", "vL_ms", "vT_ms", "L_um"):
+                    if k in d:
+                        d[k] = float(d[k])
+            except ValueError:
+                QMessageBox.warning(self, "Number expected", f"Sample '{nm}': density, velocities and grain size must be numbers.")
+                return
+            if not d.get("Formula") or not d.get("Density_gcm3"):
+                QMessageBox.warning(self, "Missing", f"Sample '{nm}': formula and density are required.")
+                return
+            try:
+                T.parse_formula(d["Formula"])
+            except Exception as e:
+                QMessageBox.warning(self, "Formula", f"Sample '{nm}': {e}")
+                return
+        self.meta = v
+        self.accept()
+
+
 # ============================================================================ main window
 class Main(QMainWindow):
     def __init__(self):
@@ -326,6 +415,7 @@ class Main(QMainWindow):
         self.setWindowTitle("Debye-Callaway Studio")
         self.resize(1500, 860)
         self.inp = None
+        self.meta = None
         self.result = None
         self.workdir = tempfile.mkdtemp(prefix="dcstudio_")
         self.worker = None
@@ -349,13 +439,13 @@ class Main(QMainWindow):
         self.addDockWidget(Qt.RightDockWidgetArea, dock)
         self.dock = dock
         self.setAcceptDrops(True)
-        self.statusBar().showMessage("Open an input file (or drop it on this window) to begin.")
+        self.statusBar().showMessage("Open any Excel / CSV / text file with your measurements (or drop it on this window).")
 
     # ---- menus
     def _menus(self):
         m = self.menuBar().addMenu("&File")
-        for text, fn in (("Open input (Excel)...", self.open_excel), ("Open input (CSV folder)...", self.open_csv), ("Open input (single CSV file)...", self.open_csvfile),
-                         ("Create example input (Excel)...", self.make_xlsx), (None, None),
+        for text, fn in (("Open data file (any Excel / CSV / text)...", self.open_excel), ("Open folder of CSV files...", self.open_csv),
+                         ("Create example input (Excel)...", self.make_xlsx), ("Save arranged data (clean Excel)...", self.save_tidy), (None, None),
                          ("Save results (Excel + images)...", self.save_results), ("Export graph data (CSV)...", self.export_csv), (None, None), ("Quit", self.close)):
             if text is None:
                 m.addSeparator(); continue
@@ -380,14 +470,14 @@ class Main(QMainWindow):
         w = QWidget(); lay = QVBoxLayout(w)
         g = QGroupBox("1  Input"); gl = QVBoxLayout(g)
         self.path_lab = QLineEdit("(nothing loaded)"); self.path_lab.setReadOnly(True)
-        b1, b2 = QPushButton("Import Excel..."), QPushButton("Import CSV folder...")
+        b1, b2 = QPushButton("Open data file (any format)..."), QPushButton("Open folder of CSV...")
         b1.clicked.connect(self.open_excel); b2.clicked.connect(self.open_csv)
         r = QHBoxLayout(); r.addWidget(b1); r.addWidget(b2)
         gl.addWidget(self.path_lab); gl.addLayout(r)
         self.sample_lab = QLabel(""); self.sample_lab.setWordWrap(True); gl.addWidget(self.sample_lab)
         self.check_lab = QLabel(""); self.check_lab.setWordWrap(True); self.check_lab.setTextFormat(Qt.RichText); gl.addWidget(self.check_lab)
         self.auto_run = QCheckBox("Run automatically after opening a file"); self.auto_run.setChecked(True); gl.addWidget(self.auto_run)
-        hint = QLabel("Tip: drag a .xlsx or .csv file onto this window."); hint.setStyleSheet("color:#666;"); gl.addWidget(hint)
+        hint = QLabel("Any layout works: the program finds the header, units and samples by itself. Drag a file onto this window."); hint.setStyleSheet("color:#666;"); gl.addWidget(hint)
         lay.addWidget(g)
 
         g = QGroupBox("2  Phonon-scattering mechanisms"); fl = QFormLayout(g)
@@ -474,7 +564,7 @@ class Main(QMainWindow):
 
     # ---- input
     def open_excel(self):
-        p, _ = QFileDialog.getOpenFileName(self, "Open input Excel", "", "Excel (*.xlsx *.xlsm)")
+        p, _ = QFileDialog.getOpenFileName(self, "Open data file", "", FILE_FILTER)
         if p:
             self.load(p)
 
@@ -484,7 +574,7 @@ class Main(QMainWindow):
             self.load(p)
 
     def open_csvfile(self):
-        p, _ = QFileDialog.getOpenFileName(self, "Open single-sheet CSV", "", "CSV (*.csv)")
+        p, _ = QFileDialog.getOpenFileName(self, "Open data file", "", FILE_FILTER)
         if p:
             self.load(p)
 
@@ -498,15 +588,31 @@ class Main(QMainWindow):
             self.load(urls[0].toLocalFile())
 
     def load(self, path):
+        meta = None
         try:
-            samples, comps, exp, trans, pairs, settings, bounds, notes = T.read_input(path)
+            try:
+                samples, comps, exp, trans, pairs, settings, bounds, notes = T.read_input(path)
+            except dc_import.MissingInfo as mi:
+                dlg = ImportDialog(self, mi.result, mi.missing)
+                if dlg.exec() != QDialog.Accepted:
+                    self.statusBar().showMessage("Import cancelled.")
+                    return
+                meta = dlg.meta
+                samples, comps, exp, trans, pairs, settings, bounds, notes = T.read_input(path, meta=meta)
         except Exception as e:
-            QMessageBox.critical(self, "Cannot read input", str(e))
+            QMessageBox.critical(self, "Cannot read this file", str(e))
             return
+        self.meta = meta
         self.inp = path
         self.path_lab.setText(path)
         self.sample_lab.setText("Samples: " + ", ".join(samples))
-        checks = [("NOTE", n) for n in notes] + T.check_input(samples, trans, settings)
+        imp = [n for n in notes if n.startswith("IMPORT")]
+        checks = [("NOTE", n) for n in notes if not n.startswith("IMPORT")]
+        if imp:
+            checks.append(("OK", "File arranged automatically (details: Log tab, or File > Save arranged data)."))
+            checks += [("WARNING", n.replace("IMPORT ASSUMPTION: ", "Assumed: ").replace("IMPORT WARNING: ", "")) for n in imp if "ASSUMPTION" in n or "WARNING" in n]
+            self.log.appendPlainText("Import report:\n" + "\n".join("  " + n for n in imp))
+        checks += T.check_input(samples, trans, settings)
         col = {"OK": "#1a7f37", "NOTE": "#555", "WARNING": "#b35900", "ERROR": "#c00000"}
         self.check_lab.setText("<br>".join(f"<span style='color:{col[l]}'><b>{l}</b> {m}</span>" for l, m in checks))
         self.log.appendPlainText("Input check:\n" + "\n".join(f"  {l}: {m}" for l, m in checks))
@@ -571,7 +677,7 @@ class Main(QMainWindow):
         self.run_btn.setEnabled(False)
         self.prog.setRange(0, 0)
         self.statusBar().showMessage("Fitting ... (this can take a minute)")
-        self.worker = Worker(self.inp, out, so, mo, po)
+        self.worker = Worker(self.inp, out, so, mo, po, self.meta)
         self.worker.line.connect(self.log.appendPlainText)
         self.worker.done.connect(self.finished)
         self.worker.failed.connect(self.error)
@@ -686,6 +792,23 @@ class Main(QMainWindow):
         if d:
             files = T.export_graph_data(self.result["results"], os.path.join(d, "graph_data"))
             self.statusBar().showMessage(f"{len(files)} CSV files written to {os.path.join(d, 'graph_data')}")
+
+    def save_tidy(self):
+        if not self.inp:
+            QMessageBox.information(self, "Nothing loaded", "Open a data file first.")
+            return
+        try:
+            try:
+                r = dc_import.smart_load(self.inp, meta=self.meta)
+            except dc_import.MissingInfo as mi:
+                r = mi.result
+        except Exception as e:
+            QMessageBox.warning(self, "Cannot arrange", str(e))
+            return
+        p, _ = QFileDialog.getSaveFileName(self, "Save arranged data", "arranged_data.xlsx", "Excel (*.xlsx);;CSV (*.csv)")
+        if p:
+            dc_import.write_tidy(r, p)
+            self.statusBar().showMessage(f"Arranged data (with an Import_report sheet) saved to {p}")
 
     def make_xlsx(self):
         p, _ = QFileDialog.getSaveFileName(self, "Save example input", "input_data.xlsx", "Excel (*.xlsx)")
