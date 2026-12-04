@@ -2,215 +2,470 @@
 """
 Debye-Callaway Studio  -  desktop program (VESTA-style window) around debye_callaway_tool.py
 
-  1. File > Open input (Excel .xlsx, or a folder / .csv holding Samples.csv + Data.csv)
-  2. Choose options on the left (mechanisms: Auto / On / Off, optimiser, Lorenz method ...)
-  3. Press RUN.  Graph 1, Graph 2, the fit table and the log appear on the right.
-  4. File > Save results (Excel + images)
+  1. Open an input file (Excel / CSV, or drop it on the window)  -> the data check appears, the fit runs.
+  2. Graph 1 / Graph 2 are LIVE graphs: the "Style editor" panel on the right changes colours, lines, fonts,
+     axes, legend, themes ... and the graph redraws at once. Zoom / pan / save with the toolbar above each graph.
+  3. File > Save results exports the Excel workbook and the images (with your style).
 
 Needs:  pip install PySide6 numpy pandas scipy matplotlib openpyxl xlsxwriter
 Keep debye_callaway_gui.py and debye_callaway_tool.py in the same folder.
-Windows .exe:  pyinstaller --noconsole --onefile --name DebyeCallawayStudio debye_callaway_gui.py   (run this on Windows)
 """
 import os
 import sys
+import json
 import shutil
 import tempfile
 import traceback
 
-from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtGui import QPixmap, QAction
-from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-                               QFileDialog, QComboBox, QSpinBox, QCheckBox, QTabWidget, QTableWidget, QTableWidgetItem,
-                               QPlainTextEdit, QGroupBox, QFormLayout, QProgressBar, QMessageBox, QScrollArea,
-                               QLineEdit, QSplitter, QHeaderView)
+os.environ.setdefault("QT_API", "pyside6")
+from PySide6.QtCore import Qt, QThread, Signal, QTimer
+from PySide6.QtGui import QAction, QColor
+from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QFileDialog,
+                               QComboBox, QSpinBox, QDoubleSpinBox, QCheckBox, QTabWidget, QTableWidget, QTableWidgetItem,
+                               QPlainTextEdit, QGroupBox, QFormLayout, QProgressBar, QMessageBox, QScrollArea, QLineEdit,
+                               QSplitter, QHeaderView, QDockWidget, QColorDialog, QGridLayout)
+from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as Canvas, NavigationToolbar2QT as Toolbar
+from matplotlib.figure import Figure
 
 import debye_callaway_tool as T
 
 
+# ============================================================================ helpers
 class Worker(QThread):
     line = Signal(str)
     done = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, inp, out, settings_over, mech_over):
+    def __init__(self, inp, out, so, mo, po):
         super().__init__()
-        self.inp, self.out, self.so, self.mo = inp, out, settings_over, mech_over
+        self.inp, self.out, self.so, self.mo, self.po = inp, out, so, mo, po
 
     def run(self):
         try:
-            res = T.run_pipeline(self.inp, self.out, self.so, self.mo, log=lambda *a: self.line.emit(" ".join(str(x) for x in a)))
+            res = T.run_pipeline(self.inp, self.out, self.so, self.mo, log=lambda *a: self.line.emit(" ".join(str(x) for x in a)), param_over=self.po)
             self.done.emit(res)
-        except Exception as e:       # shown in the log, the window stays alive
+        except Exception as e:
             self.failed.emit(f"{e}\n\n{traceback.format_exc()}")
 
 
-class ImageView(QScrollArea):
-    """Shows a PNG, scaled to the window width."""
+class ColorButton(QPushButton):
+    changed = Signal(str)
+
+    def __init__(self, color="#1f77b4"):
+        super().__init__()
+        self.setFixedWidth(64)
+        self.set_color(color, emit=False)
+        self.clicked.connect(self.pick)
+
+    def set_color(self, color, emit=True):
+        self.color = str(color)
+        fg = "#000" if QColor(self.color).lightness() > 128 else "#fff"
+        self.setStyleSheet(f"background:{self.color}; color:{fg}; border:1px solid #555;")
+        self.setText(self.color)
+        if emit:
+            self.changed.emit(self.color)
+
+    def pick(self):
+        c = QColorDialog.getColor(QColor(self.color), self, "Choose colour")
+        if c.isValid():
+            self.set_color(c.name())
+
+
+class GraphPanel(QWidget):
     def __init__(self):
         super().__init__()
-        self.lab = QLabel("Run the analysis to see this graph.")
-        self.lab.setAlignment(Qt.AlignCenter)
-        self.setWidget(self.lab)
-        self.setWidgetResizable(True)
-        self.pm = None
+        self.fig = Figure(figsize=(6, 4), dpi=100)
+        self.canvas = Canvas(self.fig)
+        self.bar = Toolbar(self.canvas, self)
+        self.top = QHBoxLayout()
+        lay = QVBoxLayout(self)
+        lay.addLayout(self.top)
+        lay.addWidget(self.bar)
+        lay.addWidget(self.canvas, 1)
 
-    def set_path(self, path):
-        self.pm = QPixmap(path) if path and os.path.exists(path) else None
-        self._fit()
 
-    def _fit(self):
-        if self.pm is None or self.pm.isNull():
+# ============================================================================ style editor
+class StyleEditor(QWidget):
+    """All graph options. Holds the style dict (same keys as debye_callaway_tool.DEFAULT_STYLE) and emits `changed`."""
+    changed = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.style = T.make_style("Classic")
+        self.reg = {}                      # key -> (kind, widget) for refresh
+        self.layer_checks = {}
+        self.sample_box = QGridLayout()
+        self.tabs = QTabWidget()
+        lay = QVBoxLayout(self)
+        lay.addWidget(self.tabs)
+        self._theme_tab(); self._text_tab(); self._g1_tab(); self._g2_tab(); self._color_tab(); self._export_tab()
+
+    # ---- generic bound widgets
+    def _set(self, key, v):
+        self.style[key] = v
+        self.changed.emit()
+
+    def spin(self, key, lo, hi, step=0.1, dec=1):
+        w = QDoubleSpinBox(); w.setRange(lo, hi); w.setSingleStep(step); w.setDecimals(dec); w.setValue(float(self.style[key]))
+        w.valueChanged.connect(lambda v: self._set(key, v)); self.reg[key] = ("spin", w); return w
+
+    def check(self, key, text):
+        w = QCheckBox(text); w.setChecked(bool(self.style[key]))
+        w.toggled.connect(lambda v: self._set(key, bool(v))); self.reg[key] = ("check", w); return w
+
+    def combo(self, key, items, editable=False):
+        w = QComboBox(); w.setEditable(editable); w.addItems(items); w.setCurrentText(str(self.style[key]))
+        w.currentTextChanged.connect(lambda v: self._set(key, v)); self.reg[key] = ("combo", w); return w
+
+    def text(self, key):
+        w = QLineEdit(str(self.style[key] or ""))
+        w.editingFinished.connect(lambda: self._set(key, w.text())); self.reg[key] = ("text", w); return w
+
+    def num(self, key, hint="auto"):
+        v = self.style[key]
+        w = QLineEdit("" if v is None else str(v)); w.setPlaceholderText(hint); w.setMaximumWidth(80)
+
+        def done():
+            t = w.text().strip()
+            try:
+                self._set(key, float(t) if t else None)
+            except ValueError:
+                w.setText("")
+                self._set(key, None)
+        w.editingFinished.connect(done); self.reg[key] = ("num", w); return w
+
+    def color(self, key, sub=None):
+        cur = self.style[key] if sub is None else self.style[key].get(sub, "#888888")
+        w = ColorButton(cur)
+
+        def setc(c):
+            if sub is None:
+                self.style[key] = c
+            else:
+                self.style[key][sub] = c
+            self.changed.emit()
+        w.changed.connect(setc); self.reg[(key, sub)] = ("color", w); return w
+
+    def refresh(self):
+        """After a preset / loaded style: push the style values into the widgets without triggering redraw loops."""
+        for k, (kind, w) in self.reg.items():
+            w.blockSignals(True)
+            if kind == "color":
+                key, sub = k
+                w.set_color(self.style[key] if sub is None else self.style[key].get(sub, "#888888"), emit=False)
+            else:
+                v = self.style[k]
+                if kind == "spin":
+                    w.setValue(float(v))
+                elif kind == "check":
+                    w.setChecked(bool(v))
+                elif kind == "combo":
+                    w.setCurrentText(str(v))
+                elif kind == "text":
+                    w.setText(str(v or ""))
+                elif kind == "num":
+                    w.setText("" if v is None else str(v))
+            w.blockSignals(False)
+        for m, cb in self.layer_checks.items():
+            cb.blockSignals(True); cb.setChecked(m not in self.style["hide_layers"]); cb.blockSignals(False)
+
+    @staticmethod
+    def _form(parent_tabs, title):
+        w = QWidget(); f = QFormLayout(w)
+        sc = QScrollArea(); sc.setWidget(w); sc.setWidgetResizable(True)
+        parent_tabs.addTab(sc, title)
+        return f
+
+    # ---- tabs
+    def _theme_tab(self):
+        f = self._form(self.tabs, "Theme")
+        self.preset = QComboBox(); self.preset.addItems(list(T.STYLE_PRESETS))
+        self.preset.activated.connect(self.apply_preset)
+        f.addRow("Theme preset", self.preset)
+        f.addRow(self.check("grid", "Grid lines"))
+        f.addRow("Grid strength", self.spin("grid_alpha", 0.0, 1.0, 0.05, 2))
+        f.addRow(self.check("box", "Full box (all four sides)"))
+        f.addRow("Tick direction", self.combo("tick_dir", ["out", "in"]))
+        f.addRow("Background", self.color("bg"))
+        f.addRow("Text / axes colour", self.color("fg"))
+        f.addRow("Saved image DPI", self.spin("dpi", 50, 1200, 10, 0))
+        bs = QPushButton("Save style to file..."); bl = QPushButton("Load style from file...")
+        bs.clicked.connect(self.save_style); bl.clicked.connect(self.load_style)
+        f.addRow(bs); f.addRow(bl)
+        f.addRow(QLabel("A theme resets colours, fonts and line settings;\nchange single items afterwards."))
+
+    def _text_tab(self):
+        f = self._form(self.tabs, "Text")
+        f.addRow("Font", self.combo("font", ["DejaVu Sans", "DejaVu Serif", "Arial", "Times New Roman", "Calibri", "Helvetica", "Verdana", "Cambria"], True))
+        for k, lab in (("fs_label", "Axis label size"), ("fs_tick", "Tick label size"), ("fs_legend", "Legend size"), ("fs_title", "Title size"), ("fs_annot", "Annotation size")):
+            f.addRow(lab, self.spin(k, 5, 30, 0.5, 1))
+        f.addRow(QLabel("Graph 1"))
+        f.addRow("Title", self.text("g1_title")); f.addRow("X label", self.text("g1_xlabel")); f.addRow("Y label", self.text("g1_ylabel"))
+        f.addRow(QLabel("Graph 2  (empty title = automatic)"))
+        f.addRow("Title", self.text("g2_title")); f.addRow("X label", self.text("g2_xlabel")); f.addRow("Y label", self.text("g2_ylabel")); f.addRow("Right axis label", self.text("g2_y2label"))
+        f.addRow(QLabel("Labels accept LaTeX like $\\kappa_L$."))
+
+    def _g1_tab(self):
+        f = self._form(self.tabs, "Graph 1")
+        f.addRow("Measured line width", self.spin("g1_meas_lw", 0.3, 8, 0.2))
+        f.addRow("Model line width", self.spin("g1_model_lw", 0.3, 8, 0.2))
+        f.addRow("Marker size", self.spin("g1_ms", 0, 20, 0.5))
+        f.addRow(self.check("g1_dashed", "Model line dashed"))
+        f.addRow(self.check("g1_markers", "Show markers on the model"))
+        f.addRow(self.check("g1_r2", "Show R2 in legend"))
+        f.addRow("Legend", self.combo("g1_legend", T.LEGEND_LOCS)); f.addRow(self.check("g1_legend_frame", "Legend frame"))
+        for k, lab in (("g1_xmin", "X min"), ("g1_xmax", "X max"), ("g1_ymin", "Y min"), ("g1_ymax", "Y max")):
+            f.addRow(lab, self.num(k))
+        f.addRow("Figure width / height (in)", self._pair("g1_w", "g1_h"))
+
+    def _g2_tab(self):
+        f = self._form(self.tabs, "Graph 2")
+        f.addRow("Layer line width", self.spin("g2_line_lw", 0.3, 8, 0.2))
+        f.addRow(self.check("g2_fill", "Fill colour under each layer"))
+        f.addRow("Fill opacity", self.spin("g2_fill_alpha", 0.05, 1.0, 0.05, 2))
+        f.addRow("Fill paleness", self.spin("g2_fill_mix", 0.0, 0.95, 0.05, 2))
+        f.addRow(self.check("g2_cum", "Cumulative-% line (right axis)"))
+        f.addRow("Cumulative colour", self.color("g2_cum_color"))
+        f.addRow("Cumulative line width", self.spin("g2_cum_lw", 0.3, 6, 0.2))
+        f.addRow("Star size", self.spin("g2_star", 0, 25, 1))
+        f.addRow(self.check("g2_marks", "50 % / 90 % frequency marks"))
+        f.addRow(self.check("g2_cross", "B = PD crossover line"))
+        f.addRow(self.check("g2_inactive", "List switched-OFF mechanisms in legend"))
+        f.addRow("Legend", self.combo("g2_legend", T.LEGEND_LOCS)); f.addRow(self.check("g2_legend_frame", "Legend frame"))
+        for k, lab in (("g2_xmin", "X min"), ("g2_xmax", "X max"), ("g2_ymax", "Y max")):
+            f.addRow(lab, self.num(k))
+        f.addRow("Figure width / height (in)", self._pair("g2_w", "g2_h"))
+
+    def _pair(self, a, b):
+        w = QWidget(); h = QHBoxLayout(w); h.setContentsMargins(0, 0, 0, 0)
+        h.addWidget(self.spin(a, 2, 20, 0.2)); h.addWidget(self.spin(b, 2, 20, 0.2))
+        return w
+
+    def _color_tab(self):
+        w = QWidget(); v = QVBoxLayout(w)
+        g = QGroupBox("Mechanism colours (Graph 2)  -  tick = show this layer"); gl = QGridLayout(g)
+        for i, m in enumerate(T.MECHS):
+            cb = QCheckBox(f"{m}  {T.MECH_NAMES[m]}"); cb.setChecked(True)
+            cb.toggled.connect(lambda on, mm=m: self._toggle_layer(mm, on))
+            self.layer_checks[m] = cb
+            gl.addWidget(cb, i, 0); gl.addWidget(self.color("mech_colors", m), i, 1)
+        v.addWidget(g)
+        self.sample_group = QGroupBox("Sample colours (Graph 1)"); self.sample_group.setLayout(self.sample_box)
+        v.addWidget(self.sample_group)
+        v.addStretch(1)
+        sc = QScrollArea(); sc.setWidget(w); sc.setWidgetResizable(True)
+        self.tabs.addTab(sc, "Colours")
+
+    def _toggle_layer(self, m, on):
+        h = self.style["hide_layers"]
+        if on and m in h:
+            h.remove(m)
+        if not on and m not in h:
+            h.append(m)
+        self.changed.emit()
+
+    def set_samples(self, names):
+        while self.sample_box.count():
+            it = self.sample_box.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        for k in [k for k in self.reg if isinstance(k, tuple) and k[0] == "sample_colors"]:
+            self.reg.pop(k)
+        for i, n in enumerate(names):
+            default = self.style["palette"][i % len(self.style["palette"])]
+            self.style["sample_colors"].setdefault(n, default)
+            self.sample_box.addWidget(QLabel(n), i, 0)
+            self.sample_box.addWidget(self.color("sample_colors", n), i, 1)
+
+    def _export_tab(self):
+        w = QWidget(); v = QVBoxLayout(w)
+        for key, text in (("g1", "Save Graph 1 as image..."), ("g2", "Save Graph 2 (selected sample) as image...")):
+            b = QPushButton(text); b.clicked.connect(lambda _, k=key: self.export_request(k)); v.addWidget(b)
+        b = QPushButton("Copy visible graph to clipboard"); b.clicked.connect(lambda: self.export_request("clip")); v.addWidget(b)
+        v.addWidget(QLabel("PNG, SVG, PDF, TIFF and EPS are supported (choose the\nfile type in the save window). Size and DPI come from the\nTheme / Graph tabs."))
+        v.addStretch(1)
+        self.tabs.addTab(w, "Export")
+
+    export_request = None   # set by the main window
+
+    # ---- presets / files
+    def apply_preset(self, *_):
+        names = list(self.style["sample_colors"])
+        self.style = T.make_style(self.preset.currentText())
+        for i, n in enumerate(names):
+            self.style["sample_colors"][n] = self.style["palette"][i % len(self.style["palette"])]
+        self.refresh()
+        self.set_samples(names)
+        self.changed.emit()
+
+    def save_style(self):
+        p, _ = QFileDialog.getSaveFileName(self, "Save style", "graph_style.json", "JSON (*.json)")
+        if p:
+            with open(p, "w", encoding="utf-8") as fh:
+                json.dump(self.style, fh, indent=1)
+
+    def load_style(self):
+        p, _ = QFileDialog.getOpenFileName(self, "Load style", "", "JSON (*.json)")
+        if not p:
             return
-        w = max(300, self.viewport().width() - 10)
-        self.lab.setPixmap(self.pm.scaledToWidth(w, Qt.SmoothTransformation))
+        try:
+            with open(p, encoding="utf-8") as fh:
+                loaded = json.load(fh)
+            names = list(self.style["sample_colors"])
+            self.style = T.make_style(loaded.get("preset", "Classic"), **loaded)
+            self.refresh(); self.set_samples(names); self.changed.emit()
+        except Exception as e:
+            QMessageBox.warning(self, "Style file", f"Cannot read this style file: {e}")
 
-    def resizeEvent(self, e):
-        super().resizeEvent(e)
-        self._fit()
 
-
+# ============================================================================ main window
 class Main(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Debye-Callaway Studio")
-        self.resize(1280, 800)
+        self.resize(1500, 860)
         self.inp = None
         self.result = None
         self.workdir = tempfile.mkdtemp(prefix="dcstudio_")
         self.worker = None
         self.mech_boxes = {}
+        self.extra = {}
+        self.editor = StyleEditor()
+        self.editor.export_request = self.export_graph
+        self._timer = QTimer(self); self._timer.setSingleShot(True); self._timer.timeout.connect(self.redraw)
+        self.editor.changed.connect(lambda: self._timer.start(80))
         self._menus()
         sp = QSplitter()
         sp.addWidget(self._left())
         sp.addWidget(self._right())
         sp.setStretchFactor(1, 1)
-        sp.setSizes([450, 830])
+        sp.setSizes([430, 1050])
         self.setCentralWidget(sp)
+        dock = QDockWidget("Style editor", self)
+        dock.setWidget(self.editor)
+        dock.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable | QDockWidget.DockWidgetClosable)
+        dock.setMinimumWidth(330)
+        self.addDockWidget(Qt.RightDockWidgetArea, dock)
+        self.dock = dock
         self.setAcceptDrops(True)
         self.statusBar().showMessage("Open an input file (or drop it on this window) to begin.")
 
-    # ---------------------------------------------------------------- menus
+    # ---- menus
     def _menus(self):
         m = self.menuBar().addMenu("&File")
         for text, fn in (("Open input (Excel)...", self.open_excel), ("Open input (CSV folder)...", self.open_csv), ("Open input (single CSV file)...", self.open_csvfile),
-                         ("Create example input (Excel)...", self.make_xlsx), ("Create example input (CSV folder)...", self.make_csv),
-                         (None, None), ("Save results (Excel + images)...", self.save_results), (None, None), ("Quit", self.close)):
+                         ("Create example input (Excel)...", self.make_xlsx), (None, None),
+                         ("Save results (Excel + images)...", self.save_results), (None, None), ("Quit", self.close)):
             if text is None:
-                m.addSeparator()
-                continue
-            a = QAction(text, self)
-            a.triggered.connect(fn)
-            m.addAction(a)
+                m.addSeparator(); continue
+            a = QAction(text, self); a.triggered.connect(fn); m.addAction(a)
+        v = self.menuBar().addMenu("&View")
+        a = QAction("Show / hide style editor", self); a.triggered.connect(lambda: self.dock.setVisible(not self.dock.isVisible())); v.addAction(a)
+        s = self.menuBar().addMenu("&Style")
+        for name in T.STYLE_PRESETS:
+            a = QAction(f"Theme: {name}", self); a.triggered.connect(lambda _, n=name: self.quick_preset(n)); s.addAction(a)
+        s.addSeparator()
+        a = QAction("Save style...", self); a.triggered.connect(self.editor.save_style); s.addAction(a)
+        a = QAction("Load style...", self); a.triggered.connect(self.editor.load_style); s.addAction(a)
         h = self.menuBar().addMenu("&Help")
-        a = QAction("About / input format", self)
-        a.triggered.connect(self.about)
-        h.addAction(a)
+        a = QAction("About / input format", self); a.triggered.connect(self.about); h.addAction(a)
 
-    # ---------------------------------------------------------------- left panel
+    def quick_preset(self, name):
+        self.editor.preset.setCurrentText(name)
+        self.editor.apply_preset()
+
+    # ---- left panel
     def _left(self):
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        g = QGroupBox("1  Input")
-        gl = QVBoxLayout(g)
-        self.path_lab = QLineEdit("(nothing loaded)")
-        self.path_lab.setReadOnly(True)
+        w = QWidget(); lay = QVBoxLayout(w)
+        g = QGroupBox("1  Input"); gl = QVBoxLayout(g)
+        self.path_lab = QLineEdit("(nothing loaded)"); self.path_lab.setReadOnly(True)
         b1, b2 = QPushButton("Import Excel..."), QPushButton("Import CSV folder...")
-        b1.clicked.connect(self.open_excel)
-        b2.clicked.connect(self.open_csv)
-        r = QHBoxLayout()
-        r.addWidget(b1)
-        r.addWidget(b2)
-        gl.addWidget(self.path_lab)
-        gl.addLayout(r)
-        self.sample_lab = QLabel("")
-        self.sample_lab.setWordWrap(True)
-        gl.addWidget(self.sample_lab)
-        self.check_lab = QLabel("")
-        self.check_lab.setWordWrap(True)
-        self.check_lab.setTextFormat(Qt.RichText)
-        gl.addWidget(self.check_lab)
-        self.auto_run = QCheckBox("Run automatically after opening a file")
-        self.auto_run.setChecked(True)
-        gl.addWidget(self.auto_run)
-        hint = QLabel("Tip: you can also drag a .xlsx or .csv file onto this window.")
-        hint.setStyleSheet("color:#666;")
-        gl.addWidget(hint)
+        b1.clicked.connect(self.open_excel); b2.clicked.connect(self.open_csv)
+        r = QHBoxLayout(); r.addWidget(b1); r.addWidget(b2)
+        gl.addWidget(self.path_lab); gl.addLayout(r)
+        self.sample_lab = QLabel(""); self.sample_lab.setWordWrap(True); gl.addWidget(self.sample_lab)
+        self.check_lab = QLabel(""); self.check_lab.setWordWrap(True); self.check_lab.setTextFormat(Qt.RichText); gl.addWidget(self.check_lab)
+        self.auto_run = QCheckBox("Run automatically after opening a file"); self.auto_run.setChecked(True); gl.addWidget(self.auto_run)
+        hint = QLabel("Tip: drag a .xlsx or .csv file onto this window."); hint.setStyleSheet("color:#666;"); gl.addWidget(hint)
         lay.addWidget(g)
 
-        g = QGroupBox("2  Phonon-scattering mechanisms")
-        fl = QFormLayout(g)
+        g = QGroupBox("2  Phonon-scattering mechanisms"); fl = QFormLayout(g)
         for m in T.MECHS:
-            cb = QComboBox()
-            cb.addItems(["Auto (from input file)", "Force ON", "Force OFF"])
-            cb.setToolTip(f"{T.MECH_NAMES[m]}\nAuto = use the switch / inputs written in the input file.")
+            cb = QComboBox(); cb.addItems(["Auto (from input file)", "Force ON", "Force OFF"])
+            cb.setToolTip(f"{T.MECH_NAMES[m]}\nAuto = ON when its inputs exist.\nForce ON needs the inputs of section 4 (or the input file).")
             self.mech_boxes[m] = cb
             fl.addRow(f"{m}  {T.MECH_NAMES[m]}", cb)
         lay.addWidget(g)
 
-        g = QGroupBox("3  Options")
-        fl = QFormLayout(g)
-        self.lorenz = QComboBox()
-        self.lorenz.addItems(["SPB", "Kim", "fixed"])
-        self.lorenz.setToolTip("How the Lorenz number is obtained (SPB = from the Seebeck coefficient).")
-        self.lorenz_fixed = QLineEdit("")
-        self.lorenz_fixed.setPlaceholderText("e.g. 1.9  (only for 'fixed')")
-        self.spT = QLineEdit("")
-        self.spT.setPlaceholderText("blank = middle of data")
+        g = QGroupBox("3  Options"); fl = QFormLayout(g)
+        self.lorenz = QComboBox(); self.lorenz.addItems(["SPB", "Kim", "fixed"])
+        self.lorenz_fixed = QLineEdit(); self.lorenz_fixed.setPlaceholderText("e.g. 1.9  (only for 'fixed')")
+        self.spT = QLineEdit(); self.spT.setPlaceholderText("blank = middle of data")
         self.seed = QSpinBox(); self.seed.setRange(0, 99999); self.seed.setValue(1)
         self.maxit = QSpinBox(); self.maxit.setRange(20, 5000); self.maxit.setValue(300)
         self.pop = QSpinBox(); self.pop.setRange(4, 100); self.pop.setValue(15)
         self.npts = QSpinBox(); self.npts.setRange(20, 300); self.npts.setValue(60)
-        self.extra = QCheckBox("also draw diagnostic graphs (Excel only)")
-        fl.addRow("Lorenz number", self.lorenz)
-        fl.addRow("Fixed L (1e-8)", self.lorenz_fixed)
-        fl.addRow("Graph-2 temperature (K)", self.spT)
-        fl.addRow("Optimiser seed", self.seed)
-        fl.addRow("Optimiser generations", self.maxit)
-        fl.addRow("Population factor", self.pop)
-        fl.addRow("Model curve points", self.npts)
-        fl.addRow(self.extra)
+        fl.addRow("Lorenz number", self.lorenz); fl.addRow("Fixed L (1e-8)", self.lorenz_fixed); fl.addRow("Graph-2 temperature (K)", self.spT)
+        fl.addRow("Optimiser seed", self.seed); fl.addRow("Optimiser generations", self.maxit); fl.addRow("Population factor", self.pop); fl.addRow("Model curve points", self.npts)
+        lay.addWidget(g)
+
+        g = QGroupBox("4  Extra inputs for mechanisms (optional, all samples)"); fl = QFormLayout(g)
+        for key, lab, hint in (("f_incl", "NI  inclusion volume fraction", "e.g. 0.01"), ("r_incl_nm", "NI  inclusion radius (nm)", "e.g. 20"),
+                               ("rho_matrix", "NI  matrix density (g/cm3)", "e.g. 8.2"), ("rho_incl", "NI  inclusion density (g/cm3)", "e.g. 6.5"),
+                               ("f_vac", "VAC  vacancy fraction", "e.g. 0.002"), ("ND_cm2", "DC/DS  dislocation density (cm-2)", "e.g. 1e10"),
+                               ("BD_nm", "DS  Burgers vector (nm)", "e.g. 0.45"), ("gamma_G", "DS  Gruneisen parameter", "e.g. 1.5"),
+                               ("d_SF_nm", "SF  fault spacing (nm)", "e.g. 20"), ("nu0_THz", "RES  resonance frequency (THz)", "e.g. 1.0")):
+            e = QLineEdit(); e.setPlaceholderText(hint); self.extra[key] = e; fl.addRow(lab, e)
+        fl.addRow(QLabel("Filled values switch the mechanism ON automatically;\nits strength is fitted to your data."))
         lay.addWidget(g)
 
         self.run_btn = QPushButton("RUN  Debye-Callaway fit")
         self.run_btn.setStyleSheet("font-weight:bold; padding:8px; background:#1f77b4; color:white;")
         self.run_btn.clicked.connect(self.run)
-        self.prog = QProgressBar()
-        self.prog.setRange(0, 1)
-        lay.addWidget(self.run_btn)
-        lay.addWidget(self.prog)
-        lay.addStretch(1)
-        sc = QScrollArea()
-        sc.setWidget(w)
-        sc.setWidgetResizable(True)
-        sc.setMinimumWidth(440)
+        self.prog = QProgressBar(); self.prog.setRange(0, 1)
+        lay.addWidget(self.run_btn); lay.addWidget(self.prog); lay.addStretch(1)
+        sc = QScrollArea(); sc.setWidget(w); sc.setWidgetResizable(True); sc.setMinimumWidth(420)
         return sc
 
-    # ---------------------------------------------------------------- right panel
+    # ---- right panel (live graphs)
     def _right(self):
         self.tabs = QTabWidget()
-        self.g1 = ImageView()
-        self.g2 = ImageView()
-        w2 = QWidget()
-        l2 = QVBoxLayout(w2)
-        top = QHBoxLayout()
-        top.addWidget(QLabel("Sample:"))
-        self.samp_combo = QComboBox()
-        self.samp_combo.currentTextChanged.connect(self.show_g2)
-        top.addWidget(self.samp_combo, 1)
-        l2.addLayout(top)
-        l2.addWidget(self.g2)
-        self.table = QTableWidget()
-        self.data_tab = QTableWidget()
-        self.log = QPlainTextEdit()
-        self.log.setReadOnly(True)
+        self.g1 = GraphPanel()
+        self.g2 = GraphPanel()
+        self.g2.top.addWidget(QLabel("Sample:"))
+        self.samp_combo = QComboBox(); self.samp_combo.currentTextChanged.connect(lambda _: self.redraw())
+        self.g2.top.addWidget(self.samp_combo, 1)
+        self.table = QTableWidget(); self.data_tab = QTableWidget()
+        self.log = QPlainTextEdit(); self.log.setReadOnly(True)
         self.tabs.addTab(self.g1, "Graph 1: kappa_L model vs experiment")
-        self.tabs.addTab(w2, "Graph 2: kappa_s(freq) + cumulative %")
+        self.tabs.addTab(self.g2, "Graph 2: kappa_s(freq) + cumulative %")
         self.tabs.addTab(self.table, "Fit results")
         self.tabs.addTab(self.data_tab, "Input data")
         self.tabs.addTab(self.log, "Log / notes")
         return self.tabs
 
-    # ---------------------------------------------------------------- actions
+    def redraw(self):
+        if not self.result:
+            return
+        st = self.editor.style
+        try:
+            T.draw_overview(self.g1.fig, self.result["results"], st)
+            self.g1.canvas.draw_idle()
+            R = self.current_R()
+            if R is not None:
+                T.draw_spectral(self.g2.fig, R, st)
+                self.g2.canvas.draw_idle()
+        except Exception as e:
+            self.statusBar().showMessage(f"Graph style problem: {e}")
+
+    def current_R(self):
+        name = self.samp_combo.currentText()
+        for R in self.result["results"]:
+            if R["name"] == name:
+                return R
+        return self.result["results"][0] if self.result else None
+
+    # ---- input
     def open_excel(self):
         p, _ = QFileDialog.getOpenFileName(self, "Open input Excel", "", "Excel (*.xlsx *.xlsm)")
         if p:
@@ -218,6 +473,11 @@ class Main(QMainWindow):
 
     def open_csv(self):
         p = QFileDialog.getExistingDirectory(self, "Folder with Samples.csv and Data.csv")
+        if p:
+            self.load(p)
+
+    def open_csvfile(self):
+        p, _ = QFileDialog.getOpenFileName(self, "Open single-sheet CSV", "", "CSV (*.csv)")
         if p:
             self.load(p)
 
@@ -229,11 +489,6 @@ class Main(QMainWindow):
         urls = e.mimeData().urls()
         if urls:
             self.load(urls[0].toLocalFile())
-
-    def open_csvfile(self):
-        p, _ = QFileDialog.getOpenFileName(self, "Open single-sheet CSV", "", "CSV (*.csv)")
-        if p:
-            self.load(p)
 
     def load(self, path):
         try:
@@ -248,38 +503,36 @@ class Main(QMainWindow):
         col = {"OK": "#1a7f37", "NOTE": "#555", "WARNING": "#b35900", "ERROR": "#c00000"}
         self.check_lab.setText("<br>".join(f"<span style='color:{col[l]}'><b>{l}</b> {m}</span>" for l, m in checks))
         self.log.appendPlainText("Input check:\n" + "\n".join(f"  {l}: {m}" for l, m in checks))
-        self.statusBar().showMessage(f"Loaded {len(samples)} sample(s).")
         has_error = any(l == "ERROR" for l, _ in checks)
-        # show the measured data
         frames = [df.assign(Sample=n) for n, df in trans.items()]
         if frames:
             import pandas as pd
             self.fill_table(self.data_tab, pd.concat(frames, ignore_index=True))
-        # defaults of the file -> controls
         self.lorenz.setCurrentText(str(settings.get("Lorenz_method", "SPB")))
         for k, sb in (("fit_seed", self.seed), ("fit_maxiter", self.maxit), ("fit_popsize", self.pop), ("T_points", self.npts)):
             try:
                 sb.setValue(int(float(settings[k])))
             except Exception:
                 pass
+        self.editor.set_samples(list(samples))
+        self.statusBar().showMessage(f"Loaded {len(samples)} sample(s).")
         if self.auto_run.isChecked() and not has_error:
             self.run()
 
     @staticmethod
     def fill_table(tb, df, fmt="{:.4g}"):
-        tb.clear()
-        tb.setRowCount(len(df))
-        tb.setColumnCount(len(df.columns))
+        tb.clear(); tb.setRowCount(len(df)); tb.setColumnCount(len(df.columns))
         tb.setHorizontalHeaderLabels([str(c) for c in df.columns])
         for i in range(len(df)):
-            for j, c in enumerate(df.columns):
+            for j in range(len(df.columns)):
                 v = df.iloc[i, j]
                 tb.setItem(i, j, QTableWidgetItem(fmt.format(v) if isinstance(v, float) else str(v)))
         tb.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
 
+    # ---- run
     def collect(self):
         so = dict(Lorenz_method=self.lorenz.currentText(), fit_seed=self.seed.value(), fit_maxiter=self.maxit.value(),
-                  fit_popsize=self.pop.value(), T_points=self.npts.value(), extra_plots=1 if self.extra.isChecked() else 0)
+                  fit_popsize=self.pop.value(), T_points=self.npts.value())
         try:
             if self.lorenz_fixed.text().strip():
                 so["Lorenz_default_1e8"] = float(self.lorenz_fixed.text())
@@ -287,30 +540,31 @@ class Main(QMainWindow):
                 so["spectral_T_K"] = float(self.spT.text())
         except ValueError:
             raise ValueError("Fixed L and Graph-2 temperature must be numbers.")
-        mo = {}
-        for m, cb in self.mech_boxes.items():
-            i = cb.currentIndex()
-            if i == 1:
-                mo[m] = 1
-            elif i == 2:
-                mo[m] = 0
-        return so, mo
+        mo = {m: (1 if cb.currentIndex() == 1 else 0) for m, cb in self.mech_boxes.items() if cb.currentIndex() in (1, 2)}
+        po = {}
+        for k, e in self.extra.items():
+            t = e.text().strip()
+            if t:
+                try:
+                    po[k] = float(t)
+                except ValueError:
+                    raise ValueError(f"'{k}' must be a number.")
+        return so, mo, po
 
     def run(self):
         if not self.inp:
             QMessageBox.information(self, "No input", "Import an Excel file or a CSV folder first.")
             return
         try:
-            so, mo = self.collect()
+            so, mo, po = self.collect()
         except ValueError as e:
             QMessageBox.warning(self, "Option error", str(e))
             return
         out = os.path.join(self.workdir, "output_results.xlsx")
-        self.log.clear()
         self.run_btn.setEnabled(False)
         self.prog.setRange(0, 0)
         self.statusBar().showMessage("Fitting ... (this can take a minute)")
-        self.worker = Worker(self.inp, out, so, mo)
+        self.worker = Worker(self.inp, out, so, mo, po)
         self.worker.line.connect(self.log.appendPlainText)
         self.worker.done.connect(self.finished)
         self.worker.failed.connect(self.error)
@@ -320,39 +574,56 @@ class Main(QMainWindow):
         self.run_btn.setEnabled(True)
         self.prog.setRange(0, 1)
         self.log.appendPlainText("ERROR: " + msg)
-        self.tabs.setCurrentWidget(self.log)
+        self.tabs.setCurrentIndex(4)
         self.statusBar().showMessage("Failed - see the log.")
 
     def finished(self, res):
         import pandas as pd
         self.result = res
         self.run_btn.setEnabled(True)
-        self.prog.setRange(0, 1)
-        self.prog.setValue(1)
+        self.prog.setRange(0, 1); self.prog.setValue(1)
+        warn = [n for n in res["notes"] if "WARNING" in n]
         if res["notes"]:
             self.log.appendPlainText("\nNotes:\n" + "\n".join("  - " + n for n in res["notes"]))
-        self.g1.set_path(res["imgs"]["overview"])
         names = [R["name"] for R in res["results"]]
-        self.samp_combo.blockSignals(True)
-        self.samp_combo.clear()
-        self.samp_combo.addItems(names)
-        self.samp_combo.blockSignals(False)
-        self.show_g2(names[0])
+        self.samp_combo.blockSignals(True); self.samp_combo.clear(); self.samp_combo.addItems(names); self.samp_combo.blockSignals(False)
         rows = []
         for R in res["results"]:
             st, L = R["stats"], R["lay"]
+            off = [m for m in T.MECHS if m not in R["active"] and m != "N"]
             rows.append({"Sample": R["name"], "R2": st["r2"], "RMSE (W/mK)": st["rmse"], "MAPE %": st["mape"],
-                         "Active mechanisms": "+".join(R["active"]),
+                         "Active": "+".join(R["active"]), "Switched off": " ".join(off),
                          "Fitted": ", ".join(R["fitinfo"]["keys"]) if R["fitinfo"] else "-",
                          "50% heat below (THz)": L["f50"], "90% heat below (THz)": L["f90"],
                          "B=PD crossover (THz)": L["cross"] if L["cross"] is not None else float("nan")})
         self.fill_table(self.table, pd.DataFrame(rows))
+        self.editor.set_samples(names)
+        self.redraw()
         self.tabs.setCurrentIndex(0)
-        self.statusBar().showMessage("Done. File > Save results to export the Excel workbook and images.")
+        msg = "Done. Style editor (right) changes the graphs live; File > Save results exports everything."
+        if warn:
+            msg = f"Done with {len(warn)} warning(s) - see the Log tab. " + msg
+        self.statusBar().showMessage(msg)
 
-    def show_g2(self, name):
-        if self.result and name:
-            self.g2.set_path(self.result["imgs"][name]["spec"])
+    # ---- export
+    def export_graph(self, which):
+        if not self.result:
+            QMessageBox.information(self, "Nothing to save", "Run the analysis first.")
+            return
+        if which == "clip":
+            panel = self.g1 if self.tabs.currentIndex() == 0 else self.g2
+            QApplication.clipboard().setPixmap(panel.canvas.grab())
+            self.statusBar().showMessage("Graph copied to the clipboard.")
+            return
+        flt = "PNG (*.png);;SVG (*.svg);;PDF (*.pdf);;TIFF (*.tif);;EPS (*.eps)"
+        p, _ = QFileDialog.getSaveFileName(self, "Save graph", "Graph1.png" if which == "g1" else "Graph2.png", flt)
+        if not p:
+            return
+        if which == "g1":
+            T.plot_kappa_all(self.result["results"], p, style=self.editor.style)
+        else:
+            T.plot_spectral(self.current_R(), p, style=self.editor.style)
+        self.statusBar().showMessage(f"Saved {p}")
 
     def save_results(self):
         if not self.result:
@@ -361,14 +632,19 @@ class Main(QMainWindow):
         p, _ = QFileDialog.getSaveFileName(self, "Save results", "output_results.xlsx", "Excel (*.xlsx)")
         if not p:
             return
-        shutil.copyfile(self.result["out"], p)
+        res, st = self.result, self.editor.style
+        try:                                          # re-draw the image files with the CURRENT style
+            T.plot_kappa_all(res["results"], res["imgs"]["overview"], style=st)
+            for R in res["results"]:
+                T.plot_spectral(R, res["imgs"][R["name"]]["spec"], style=st)
+        except Exception as e:
+            self.log.appendPlainText(f"Could not restyle images: {e}")
+        shutil.copyfile(res["out"], p)
         img_out = os.path.join(os.path.dirname(os.path.abspath(p)), "output_images")
-        if os.path.exists(img_out):
-            for f in os.listdir(self.result["img_dir"]):
-                shutil.copyfile(os.path.join(self.result["img_dir"], f), os.path.join(img_out, f))
-        else:
-            shutil.copytree(self.result["img_dir"], img_out)
-        self.statusBar().showMessage(f"Saved {p} and {img_out}")
+        os.makedirs(img_out, exist_ok=True)
+        for f in os.listdir(res["img_dir"]):
+            shutil.copyfile(os.path.join(res["img_dir"], f), os.path.join(img_out, f))
+        self.statusBar().showMessage(f"Saved {p} and the styled images in {img_out}")
 
     def make_xlsx(self):
         p, _ = QFileDialog.getSaveFileName(self, "Save example input", "input_data.xlsx", "Excel (*.xlsx)")
@@ -376,31 +652,18 @@ class Main(QMainWindow):
             T.make_template(p)
             self.load(p)
 
-    def make_csv(self):
-        d = QFileDialog.getExistingDirectory(self, "Choose a folder for the example CSV files")
-        if not d:
-            return
-        import pandas as pd
-        tmp = os.path.join(tempfile.mkdtemp(), "t.xlsx")
-        T.make_template(tmp)
-        xl = pd.ExcelFile(tmp)
-        for sh in ("Samples", "Data", "Settings"):
-            if sh in xl.sheet_names:
-                xl.parse(sh, header=0).to_csv(os.path.join(d, sh + ".csv"), index=False)
-        self.load(d)
-
     def about(self):
         QMessageBox.information(self, "Input format",
-            "EASIEST: one sheet (or one CSV file) where every row is one sample at one temperature, with columns Sample, Sites, V_cell_A3, N_atoms_cell, vL_ms, vT_ms, L_um, T_K, kappa_total_WmK, sigma_Scm, Seebeck_uVK, RH_cm3C. See the README sheet of the single-sheet template.\n\nOR Excel: sheets 'Samples' (one row per sample: composition, cell volume, velocities, grain size ...) and "
-            "'Data' (Sample, T_K, kappa_total_WmK, sigma_Scm, Seebeck_uVK, RH_cm3C ...).\n\n"
-            "CSV: a folder with Samples.csv and Data.csv (same columns).\n\n"
-            "Use File > Create example input to get a ready-to-edit file. Only fill what you measured; blank = not used.\n\n"
-            "Based on the Debye-Callaway framework of npj Comput. Mater. 12, 118 (2026), extended with resonant, "
-            "four-phonon and stacking-fault channels.")
+            "EASIEST: one sheet (or one CSV file), one row per sample and temperature:\n"
+            "Formula, Density_gcm3, T_K, kappa_total_WmK, sigma_Scm, Seebeck_uVK  (+ vL_ms, vT_ms, L_um, RH_cm3C, Sample).\n"
+            "See the README sheet of the template.\n\n"
+            "Graphs: use the Style editor on the right (themes, colours, fonts, axes, legend). Switched-off mechanisms are listed in grey; "
+            "fill section 4 on the left to switch more of the 12 mechanisms on.\n\n"
+            "Based on the Debye-Callaway framework of npj Comput. Mater. 12, 118 (2026), extended with resonant, four-phonon and stacking-fault channels.")
 
 
 def main():
-    if len(sys.argv) > 3 and sys.argv[1] == "--run":      # headless check of an installed copy: DebyeCallawayStudio --run input out.xlsx
+    if len(sys.argv) > 3 and sys.argv[1] == "--run":      # headless check of an installed copy
         T.run_pipeline(sys.argv[2], sys.argv[3])
         return
     app = QApplication(sys.argv)

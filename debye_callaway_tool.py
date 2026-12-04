@@ -1107,6 +1107,14 @@ def analyse_sample(name, p, comp, Texp, kexp, bounds, settings, notes):
     E = build_E(pf, comp, notes)
     if not active:
         raise ValueError(f"[{name}] no active scattering mechanism - check the switches and inputs.")
+    if fitinfo and fitinfo.get("keys") and 2 * len(fitinfo["keys"]) > len(kexp):
+        notes.append(f"WARNING [{name}]: {len(fitinfo['keys'])} parameters are fitted to only {len(kexp)} data points - a very good R2 can then be overfitting, "
+                     f"not physics. Switch off mechanisms you cannot justify, or add data.")
+    NEEDS = {"NI": "f_incl, r_incl_nm, rho_matrix, rho_incl", "VAC": "f_vac (or carrier density n_cm3 / Hall data)", "DC": "ND_cm2 (dislocation density)",
+             "DS": "ND_cm2, BD_nm, gamma_G", "SF": "d_SF_nm (fault spacing)", "RES": "nu0_THz (resonance frequency)", "EP": "carrier density n_cm3 or Hall data (RH_cm3C)"}
+    for m_ in MECHS:
+        if int(fnum(p.get(MECH_FLAG[m_]), 0)) == 1 and m_ not in active and m_ in NEEDS:
+            notes.append(f"WARNING [{name}]: {MECH_NAMES[m_]} ({m_}) is switched ON but NOT used - missing input: {NEEDS[m_]}. Fill it in (left panel, section 4 / input sheet) to include it.")
     nT = int(settings["T_points"])
     Tg = np.linspace(Texp.min(), Texp.max(), nT)
     kfull = kappa_T(E, Tg, active)
@@ -1284,74 +1292,219 @@ PASTEL = ["#c6dbef", "#fdd0a2", "#c7e9c0", "#dadaeb", "#fcbba1", "#d9d9d9", "#fe
 LAYER_DARK = ["#08519c", "#a63603", "#006d2c", "#54278f", "#99000d", "#252525", "#8c6d00", "#0b6e4f", "#a1187a", "#4d7c0f", "#5b3fa0", "#b45309"]
 
 
-def plot_kappa_all(results, path, title=None):
-    """Graph 1: measured kappa_L (solid lines) and Debye-Callaway model (dashed lines with markers), all samples."""
-    from matplotlib.lines import Line2D
-    fig, ax = plt.subplots(figsize=(6.6, 4.8))
-    handles = []
-    for i, R in enumerate(results):
-        c = COLORS[i % len(COLORS)]
-        mk = MARKERS[i % len(MARKERS)]
-        ax.plot(R["Texp"], R["kexp"], "-", color=c, lw=2.2)
-        ax.plot(R["Texp"], R["kexp_model"], "--", color=c, lw=1.3, marker=mk, ms=6, mfc=c, mec="white", mew=0.6)
-        handles.append(Line2D([0], [0], color=c, lw=2.2, label=f"{R['name']}  (R$^2$={R['stats']['r2']:.3f})"))
-    handles += [Line2D([0], [0], color="k", lw=2.2, label="Measured"),
-                Line2D([0], [0], color="k", lw=1.3, ls="--", marker="o", ms=5, label="Debye-Callaway model")]
-    ax.set_xlabel("Temperature (K)", fontsize=11)
-    ax.set_ylabel(r"$\kappa_{lattice}$ (W m$^{-1}$ K$^{-1}$)", fontsize=11)
-    ax.set_ylim(bottom=0)
-    ax.legend(handles=handles, frameon=False, fontsize=8, loc="best")
+# ----------------------------------------------------------------------------- graph styling
+MECH_DARK = {"N": "#7f7f7f", "U": "#08519c", "PD": "#a63603", "B": "#006d2c", "EP": "#54278f", "NI": "#0e7c86",
+             "VAC": "#99000d", "DC": "#8c6d00", "DS": "#b45309", "SF": "#a1187a", "RES": "#4d7c0f", "FP": "#252525"}
+OKABE = ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9", "#F0E442", "#000000", "#999999", "#882255", "#44AA99", "#117733"]
+VIVID = ["#e6194b", "#3cb44b", "#4363d8", "#f58231", "#911eb4", "#008080", "#f032e6", "#9a6324", "#800000", "#808000", "#000075", "#469990"]
+SOFT = ["#6baed6", "#fd8d3c", "#74c476", "#9e9ac8", "#fb6a4a", "#969696", "#fdae6b", "#66c2a4", "#df65b0", "#a1d99b", "#bcbddc", "#fdd0a2"]
+GREYS = ["#000000", "#555555", "#8a8a8a", "#b0b0b0", "#2b2b2b", "#707070", "#9a9a9a", "#c4c4c4", "#404040", "#606060", "#808080", "#a0a0a0"]
+LEGEND_LOCS = ["below", "best", "upper right", "upper left", "lower left", "lower right", "center right", "off"]
+
+DEFAULT_STYLE = {
+    "preset": "Classic", "font": "DejaVu Sans", "fs_label": 11, "fs_tick": 9, "fs_legend": 8.5, "fs_title": 10, "fs_annot": 9,
+    "bg": "#ffffff", "fg": "#000000", "grid": True, "grid_alpha": 0.2, "tick_dir": "out", "box": False, "dpi": 130,
+    "palette": list(COLORS), "mech_colors": dict(MECH_DARK), "sample_colors": {}, "hide_layers": [],
+    "g1_w": 6.6, "g1_h": 4.8, "g1_title": "", "g1_xlabel": "Temperature (K)", "g1_ylabel": r"$\kappa_{lattice}$ (W m$^{-1}$ K$^{-1}$)",
+    "g1_meas_lw": 2.2, "g1_model_lw": 1.3, "g1_ms": 6.0, "g1_dashed": True, "g1_markers": True, "g1_r2": True,
+    "g1_xmin": None, "g1_xmax": None, "g1_ymin": 0.0, "g1_ymax": None, "g1_legend": "best", "g1_legend_frame": False,
+    "g2_w": 7.2, "g2_h": 4.8, "g2_title": "", "g2_xlabel": "Frequency (THz)", "g2_ylabel": r"$\kappa_s$ (W m$^{-1}$ K$^{-1}$ THz$^{-1}$)",
+    "g2_y2label": r"% of total $\kappa_L$ (cumulative)", "g2_line_lw": 1.8, "g2_fill": True, "g2_fill_alpha": 0.95, "g2_fill_mix": 0.78,
+    "g2_cum": True, "g2_cum_color": "#ff7f0e", "g2_cum_lw": 1.2, "g2_star": 9.0, "g2_marks": True, "g2_cross": True, "g2_inactive": True,
+    "g2_xmin": None, "g2_xmax": None, "g2_ymax": None, "g2_legend": "below", "g2_legend_frame": False,
+}
+STYLE_PRESETS = {
+    "Classic": {},
+    "Publication": {"font": "DejaVu Serif", "grid": False, "tick_dir": "in", "box": True, "palette": OKABE, "g1_model_lw": 1.4,
+                   "mech_colors": dict(zip(["N", "U", "PD", "B", "EP", "NI", "VAC", "DC", "DS", "SF", "RES", "FP"], ["#999999"] + OKABE[:11])),
+                   "g2_cum_color": "#000000", "g2_fill_mix": 0.82, "dpi": 300},
+    "Vivid": {"palette": VIVID, "g1_meas_lw": 2.8, "g1_model_lw": 1.8, "g1_ms": 7.5, "g2_line_lw": 2.4, "g2_fill_mix": 0.6, "bg": "#fbfbfd",
+              "mech_colors": dict(zip(["N", "U", "PD", "B", "EP", "NI", "VAC", "DC", "DS", "SF", "RES", "FP"], ["#7f7f7f"] + VIVID[:11]))},
+    "Soft pastel": {"palette": SOFT, "g1_meas_lw": 2.0, "g2_fill_mix": 0.55, "g2_fill_alpha": 0.9, "grid_alpha": 0.12, "bg": "#fffdf9",
+                    "mech_colors": dict(zip(["N", "U", "PD", "B", "EP", "NI", "VAC", "DC", "DS", "SF", "RES", "FP"], ["#aaaaaa"] + SOFT[:11]))},
+    "Dark": {"bg": "#1b1f27", "fg": "#e8eaed", "palette": VIVID, "grid_alpha": 0.15, "g2_fill_mix": 0.25, "g2_cum_color": "#ffd166",
+             "mech_colors": dict(zip(["N", "U", "PD", "B", "EP", "NI", "VAC", "DC", "DS", "SF", "RES", "FP"], ["#9aa0a6", "#4dabf7", "#ff922b", "#51cf66", "#b197fc", "#22b8cf", "#ff6b6b", "#fcc419", "#f783ac", "#e599f7", "#a9e34b", "#ced4da"]))},
+    "Greyscale (print)": {"palette": GREYS, "g2_cum_color": "#000000", "g2_fill_mix": 0.88, "grid": False,
+                          "mech_colors": dict(zip(["N", "U", "PD", "B", "EP", "NI", "VAC", "DC", "DS", "SF", "RES", "FP"], ["#999999"] + GREYS[:11]))},
+}
+
+
+def make_style(preset="Classic", **over):
+    """Complete style dict: defaults, then the preset, then any individual changes."""
+    import copy
+    st = copy.deepcopy(DEFAULT_STYLE)
+    for k, v in copy.deepcopy(STYLE_PRESETS.get(preset, {})).items():
+        st[k] = v
+    st["preset"] = preset
+    for k, v in over.items():
+        if k in ("mech_colors", "sample_colors") and isinstance(v, dict):
+            st[k] = {**st[k], **v}
+        else:
+            st[k] = v
+    return st
+
+
+def _blend(hex_color, mix):
+    """Mix a colour with the background-ish white (mix=0 -> the colour itself, 1 -> white)."""
+    from matplotlib.colors import to_rgb
+    r, g, b = to_rgb(hex_color)
+    return (r + (1 - r) * mix, g + (1 - g) * mix, b + (1 - b) * mix)
+
+
+def _style_axes(ax, st, grid=True):
+    ax.set_facecolor(st["bg"])
+    for sp in ax.spines.values():
+        sp.set_color(st["fg"])
+    for sp in ("top", "right"):
+        ax.spines[sp].set_visible(bool(st["box"]))
+    ax.tick_params(axis="both", direction=st["tick_dir"], labelsize=st["fs_tick"], colors=st["fg"])
+    ax.xaxis.label.set_color(st["fg"])
+    ax.yaxis.label.set_color(st["fg"])
+    ax.title.set_color(st["fg"])
+    if grid and st["grid"]:
+        ax.grid(alpha=st["grid_alpha"], color="#808080")
+    else:
+        ax.grid(False)
+
+
+def _place_legend(ax, handles, loc, st, ncol=None, title=None, frame=False, below_dy=-0.15):
+    if loc == "off" or not handles:
+        return None
+    kw = dict(frameon=bool(frame), fontsize=st["fs_legend"], labelcolor=st["fg"])
     if title:
-        ax.set_title(title, fontsize=10)
-    style_ax(ax)
-    fig.tight_layout()
-    fig.savefig(path, dpi=130)
-    plt.close(fig)
+        kw["title"], kw["title_fontsize"] = title, st["fs_legend"] - 0.5
+    if loc == "below":
+        leg = ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, below_dy), ncol=ncol or min(len(handles), 6), **kw)
+    else:
+        leg = ax.legend(handles=handles, loc=loc, ncol=ncol or 1, **kw)
+    if leg is not None:
+        if title:
+            leg.get_title().set_color(st["fg"])
+        if frame:
+            leg.get_frame().set_facecolor(st["bg"])
+            leg.get_frame().set_edgecolor(st["fg"])
+    return leg
 
 
-def plot_spectral(R, path):
-    """Graph 2: frequency-resolved kappa_s(nu) for cumulative scattering layers (U, U+PD, U+PD+B, ...),
-    right axis = cumulative % of the total kappa_L (orange stars), B=PD crossover, 50 % and 90 % frequencies."""
+def draw_overview(fig, results, st, title=None):
+    """Graph 1 on a matplotlib Figure: measured kappa_L (solid) and model (dashed + markers), all samples."""
+    from matplotlib.lines import Line2D
+    import matplotlib as _m
+    with _m.rc_context({"font.family": st["font"]}):
+        fig.clear()
+        fig.set_facecolor(st["bg"])
+        ax = fig.add_subplot(111)
+        handles = []
+        for i, R in enumerate(results):
+            c = st["sample_colors"].get(R["name"], st["palette"][i % len(st["palette"])])
+            mk = MARKERS[i % len(MARKERS)] if st["g1_markers"] else None
+            ax.plot(R["Texp"], R["kexp"], "-", color=c, lw=st["g1_meas_lw"])
+            ax.plot(R["Texp"], R["kexp_model"], "--" if st["g1_dashed"] else "-", color=c, lw=st["g1_model_lw"], marker=mk,
+                    ms=st["g1_ms"], mfc=c, mec=st["bg"], mew=0.6)
+            lab = f"{R['name']}  (R$^2$={R['stats']['r2']:.3f})" if st["g1_r2"] else str(R["name"])
+            handles.append(Line2D([0], [0], color=c, lw=st["g1_meas_lw"], label=lab))
+        handles += [Line2D([0], [0], color=st["fg"], lw=st["g1_meas_lw"], label="Measured"),
+                    Line2D([0], [0], color=st["fg"], lw=st["g1_model_lw"], ls="--" if st["g1_dashed"] else "-", marker="o" if st["g1_markers"] else None,
+                           ms=5, label="Debye-Callaway model")]
+        ax.set_xlabel(st["g1_xlabel"], fontsize=st["fs_label"])
+        ax.set_ylabel(st["g1_ylabel"], fontsize=st["fs_label"])
+        ax.set_xlim(st["g1_xmin"], st["g1_xmax"])
+        ax.set_ylim(st["g1_ymin"], st["g1_ymax"])
+        _style_axes(ax, st)
+        _place_legend(ax, handles, st["g1_legend"], st, frame=st["g1_legend_frame"], below_dy=-0.15)
+        t = st["g1_title"] or title
+        if t:
+            ax.set_title(t, fontsize=st["fs_title"])
+        fig.tight_layout()
+    return ax
+
+
+def draw_spectral(fig, R, st):
+    """Graph 2 on a Figure: kappa_s(nu) for cumulative mechanism layers + cumulative-% line, 50/90 % marks, B=PD crossover.
+    Each mechanism keeps ITS OWN colour (set in the style) in every sample; inactive mechanisms can be listed greyed in the legend."""
+    from matplotlib.lines import Line2D
+    import matplotlib as _m
     L = R["lay"]
     nu = L["nu"]
-    fig, ax = plt.subplots(figsize=(7.2, 4.8))
-    prev = np.zeros_like(nu)
-    layers = L["layers"]
-    for i, (lab, mechs, ks) in enumerate(layers):
-        short = lab if i == 0 else "+" + lab.split("+")[-1]
-        ax.fill_between(nu, prev, ks, color=PASTEL[i % len(PASTEL)], alpha=0.95, lw=0, zorder=1)
-        ax.plot(nu, ks, color=LAYER_DARK[i % len(LAYER_DARK)], lw=1.8, label=short, zorder=3)
-        prev = ks
-    ymax = max(l[2].max() for l in layers)
-    ax.set_ylim(0, ymax * 1.12)
-    ax.set_xlim(nu[0], nu[-1])
-    ax.set_xlabel("Frequency (THz)", fontsize=11)
-    ax.set_ylabel(r"$\kappa_s$ (W m$^{-1}$ K$^{-1}$ THz$^{-1}$)", fontsize=11)
-    ax.legend(frameon=False, fontsize=8.5, loc="upper center", bbox_to_anchor=(0.5, -0.15), ncol=min(len(layers), 6),
-              title="cumulative layers: each curve adds the named mechanism to all below (normal processes always included)", title_fontsize=8)
-    ax2 = ax.twinx()
-    step = max(1, len(nu) // 14)
-    ax2.plot(nu, L["pct"], "-", color="#ff7f0e", lw=1.2, alpha=0.9, zorder=4)
-    ax2.plot(nu[::step], L["pct"][::step], "*", color="#ff7f0e", ms=9, mec="k", mew=0.4, zorder=5)
-    ax2.set_ylim(0, 105)
-    ax2.set_ylabel(r"% of total $\kappa_L$ (cumulative)", color="#d35400", fontsize=11)
-    ax2.tick_params(axis="y", colors="#d35400")
-    for pc, f in ((50, L["f50"]), (90, L["f90"])):
-        ax2.plot([nu[0], f], [pc, pc], ":", color="#d35400", lw=1)
-        ax2.plot([f, f], [0, pc], ":", color="#d35400", lw=1)
-        ax2.annotate(f"{pc}%: {f:.2f} THz", xy=(f, pc), xytext=((nu[-1] * 0.99) if pc > 70 else (f + 0.06 * nu[-1]), pc - 45 if pc > 70 else pc - 9), ha=("right" if pc > 70 else "left"), fontsize=9, color="#d35400",
-                     arrowprops=dict(arrowstyle="->", color="#d35400", lw=0.9))
-    if L["cross"] is not None:
-        ax.axvline(L["cross"], color="k", ls="--", lw=1.1, zorder=2)
-        ax.text(L["cross"], ymax * 1.07, f" B=PD: {L['cross']:.2f} THz", fontsize=8, va="center", ha="left")
-        ax.text(L["cross"] * 0.5, ymax * 1.02, "B > PD", fontsize=8, ha="center", style="italic")
-        ax.text(min(L["cross"] * 1.5, nu[-1] * 0.93), ymax * 1.02, "PD > B", fontsize=8, ha="center", style="italic")
-    ax.set_title(f"{R['name']} at {R['T0']:.0f} K", fontsize=10)
-    ax.spines["top"].set_visible(False)
-    ax.grid(alpha=0.2)
-    fig.tight_layout()
-    fig.savefig(path, dpi=130, bbox_inches="tight")
-    plt.close(fig)
+    with _m.rc_context({"font.family": st["font"]}):
+        fig.clear()
+        fig.set_facecolor(st["bg"])
+        ax = fig.add_subplot(111)
+        prev = np.zeros_like(nu)
+        layers = L["layers"]
+        handles = []
+        for i, (lab, mechs, ks) in enumerate(layers):
+            m = lab.split("+")[-1]
+            if m in st["hide_layers"]:
+                continue
+            dark = st["mech_colors"].get(m, st["palette"][i % len(st["palette"])])
+            if st["g2_fill"]:
+                ax.fill_between(nu, prev, ks, color=_blend(dark, st["g2_fill_mix"]), alpha=st["g2_fill_alpha"], lw=0, zorder=1)
+            ax.plot(nu, ks, color=dark, lw=st["g2_line_lw"], zorder=3)
+            handles.append(Line2D([0], [0], color=dark, lw=st["g2_line_lw"], label=(m if i == 0 else "+" + m)))
+            prev = ks
+        if st["g2_inactive"]:
+            active_set = set(R["active"])
+            for m in ["U"] + LAYER_ORDER:
+                if m not in active_set:
+                    handles.append(Line2D([0], [0], color="#9a9a9a", lw=1.2, ls=":", label=f"{m} (off)"))
+        ymax = max(l[2].max() for l in layers)
+        ymax_plot = st["g2_ymax"] if st["g2_ymax"] else ymax * 1.12
+        ax.set_ylim(0, ymax_plot)
+        ax.set_xlim(st["g2_xmin"] if st["g2_xmin"] is not None else nu[0], st["g2_xmax"] if st["g2_xmax"] else nu[-1])
+        ax.set_xlabel(st["g2_xlabel"], fontsize=st["fs_label"])
+        ax.set_ylabel(st["g2_ylabel"], fontsize=st["fs_label"])
+        _style_axes(ax, st)
+        _place_legend(ax, handles, st["g2_legend"], st, ncol=min(len(handles), 6) if st["g2_legend"] == "below" else 1,
+                      title="cumulative layers: each curve adds the named mechanism to those below\n(normal processes always included; dotted = switched off)",
+                      frame=st["g2_legend_frame"], below_dy=-0.15)
+        if st["g2_cum"]:
+            ax2 = ax.twinx()
+            cc = st["g2_cum_color"]
+            step = max(1, len(nu) // 14)
+            ax2.plot(nu, L["pct"], "-", color=cc, lw=st["g2_cum_lw"], alpha=0.95, zorder=4)
+            if st["g2_star"] > 0:
+                ax2.plot(nu[::step], L["pct"][::step], "*", color=cc, ms=st["g2_star"], mec=st["fg"], mew=0.4, zorder=5)
+            ax2.set_ylim(0, 105)
+            ax2.set_ylabel(st["g2_y2label"], color=cc, fontsize=st["fs_label"])
+            ax2.tick_params(axis="y", colors=cc, labelsize=st["fs_tick"], direction=st["tick_dir"])
+            ax2.spines["top"].set_visible(False)
+            for sp in ("left", "bottom"):
+                ax2.spines[sp].set_visible(False)
+            ax2.spines["right"].set_color(cc)
+            if st["g2_marks"]:
+                xr = ax.get_xlim()[1]
+                for pc, f in ((50, L["f50"]), (90, L["f90"])):
+                    ax2.plot([nu[0], f], [pc, pc], ":", color=cc, lw=1)
+                    ax2.plot([f, f], [0, pc], ":", color=cc, lw=1)
+                    ax2.annotate(f"{pc}%: {f:.2f} THz", xy=(f, pc), xytext=(0.04 * xr, pc + 3),
+                                 ha="left", fontsize=st["fs_annot"], color=cc, arrowprops=dict(arrowstyle="->", color=cc, lw=0.9))
+        if st["g2_cross"] and L["cross"] is not None:
+            ax.axvline(L["cross"], color=st["fg"], ls="--", lw=1.1, zorder=2)
+            ax.text(L["cross"], ymax * 1.07, f" B=PD: {L['cross']:.2f} THz", fontsize=st["fs_annot"] - 1, va="center", ha="left", color=st["fg"])
+            ax.text(L["cross"] * 0.5, ymax * 1.02, "B > PD", fontsize=st["fs_annot"] - 1, ha="center", style="italic", color=st["fg"])
+            ax.text(min(L["cross"] * 1.5, nu[-1] * 0.93), ymax * 1.02, "PD > B", fontsize=st["fs_annot"] - 1, ha="center", style="italic", color=st["fg"])
+        ax.set_title(st["g2_title"] or f"{R['name']} at {R['T0']:.0f} K", fontsize=st["fs_title"])
+        fig.tight_layout()
+    return ax
+
+
+def plot_kappa_all(results, path, title=None, style=None):
+    """Graph 1 saved as an image (style = dict from make_style, or None for the default look)."""
+    from matplotlib.figure import Figure
+    st = style or make_style()
+    fig = Figure(figsize=(st["g1_w"], st["g1_h"]))
+    draw_overview(fig, results, st, title)
+    fig.savefig(path, dpi=st["dpi"], facecolor=st["bg"])
+
+
+def plot_spectral(R, path, style=None):
+    """Graph 2 saved as an image."""
+    from matplotlib.figure import Figure
+    st = style or make_style()
+    fig = Figure(figsize=(st["g2_w"], st["g2_h"]))
+    draw_spectral(fig, R, st)
+    fig.savefig(path, dpi=st["dpi"], facecolor=st["bg"], bbox_inches="tight")
 
 
 def plot_pair(D, path):
@@ -2104,7 +2257,7 @@ def check_file(path):
     return samples, trans, [("NOTE", n) for n in notes] + check_input(samples, trans, settings)
 
 
-def run_pipeline(inp, out, settings_over=None, mech_over=None, log=print):
+def run_pipeline(inp, out, settings_over=None, mech_over=None, log=print, param_over=None):
     """Whole analysis (used by the command line and by the desktop app). Returns a dict with the results."""
     img_dir = os.path.join(os.path.dirname(os.path.abspath(out)), "output_images")
     os.makedirs(img_dir, exist_ok=True)
@@ -2117,6 +2270,9 @@ def run_pipeline(inp, out, settings_over=None, mech_over=None, log=print):
             raise RuntimeError("Input check failed:\n" + "\n".join(m for l, m in checks if l == "ERROR"))
     for k_, v_ in (settings_over or {}).items():
         settings[k_] = v_
+    for k_, v_ in (param_over or {}).items():            # extra inputs typed in the desktop program (applied to every sample)
+        for sn_ in samples:
+            samples[sn_][k_] = v_
     for m_, v_ in (mech_over or {}).items():          # v_ = 0 (off) or 1 (on); None/absent = automatic
         if v_ in (0, 1):
             for sn_ in samples:
