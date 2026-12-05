@@ -25,3 +25,7 @@ Single-relaxation-time model with one average sound velocity and a Debye cut-off
 The method follows Kahiu and Lee, npj Comput. Mater. 12, 118 (2026), doi 10.1038/s41524-026-01992-4, whose simulator is released under AGPL-3.0 (Zenodo 10.5281/zenodo.17662313). AzDebye adds spreadsheet import, input checks, uncertainty and identifiability reports, twelve mechanisms and the spectral plots. If you use AzDebye, cite both.
 
 Author, affiliation and archive DOI: to be added.
+
+## Archive
+
+Version 1.7 is archived on Zenodo: https://doi.org/10.5281/zenodo.24865229
