@@ -621,7 +621,7 @@ class ExplorePanel(QWidget):
 class Main(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("AzDebye 1.6  -  Debye-Callaway lattice thermal conductivity")
+        self.setWindowTitle("AzDebye 1.7  -  Debye-Callaway lattice thermal conductivity")
         self.resize(1500, 860)
         self.inp = None
         self.meta = None
@@ -1038,7 +1038,7 @@ class Main(QMainWindow):
             self.load(p)
 
     def about(self):
-        QMessageBox.information(self, "About AzDebye 1.6 / input format",
+        QMessageBox.information(self, "About AzDebye 1.7 / input format",
             "EASIEST: one sheet (or one CSV file), one row per sample and temperature:\n"
             "Formula, Density_gcm3, T_K, kappa_total_WmK, sigma_Scm, Seebeck_uVK  (+ vL_ms, vT_ms, L_um, RH_cm3C, Sample).\n"
             "See the README sheet of the template.\n\n"

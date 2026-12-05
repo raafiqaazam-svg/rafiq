@@ -22,6 +22,7 @@ import os
 import sys
 import math
 import re
+AZDEBYE_VERSION = "1.7"
 import argparse
 import subprocess
 import warnings
