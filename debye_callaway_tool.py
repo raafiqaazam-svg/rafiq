@@ -1423,7 +1423,7 @@ DEFAULT_STYLE = {
     "bg": "#ffffff", "fg": "#000000", "grid": True, "grid_alpha": 0.2, "tick_dir": "out", "box": False, "dpi": 130,
     "palette": list(COLORS), "mech_colors": dict(MECH_DARK), "sample_colors": {}, "hide_layers": [],
     "g1_w": 6.6, "g1_h": 4.8, "g1_title": "", "g1_xlabel": "Temperature (K)", "g1_ylabel": r"$\kappa_{lattice}$ (W m$^{-1}$ K$^{-1}$)",
-    "g1_meas_lw": 2.2, "g1_model_lw": 1.3, "g1_ms": 6.0, "g1_dashed": True, "g1_markers": True, "g1_r2": True,
+    "g1_meas_lw": 2.2, "g1_model_lw": 2.0, "g1_ms": 7.5, "g1_dashed": True, "g1_markers": True, "g1_r2": True,
     "g1_resid": False, "g1_xmin": None, "g1_xmax": None, "g1_ymin": 0.0, "g1_ymax": None, "g1_legend": "best", "g1_legend_frame": False,
     "g2_w": 7.2, "g2_h": 4.8, "g2_title": "", "g2_xlabel": "Frequency (THz)", "g2_ylabel": r"$\kappa_s$ (W m$^{-1}$ K$^{-1}$ THz$^{-1}$)",
     "g2_y2label": r"% of total $\kappa_L$ (cumulative)", "g2_line_lw": 1.8, "g2_fill": True, "g2_fill_alpha": 0.95, "g2_fill_mix": 0.78,
@@ -1527,13 +1527,14 @@ def draw_overview(fig, results, st, title=None):
             c = st["sample_colors"].get(R["name"], st["palette"][i % len(st["palette"])])
             mk = MARKERS[i % len(MARKERS)] if st["g1_markers"] else None
             ax.plot(R["Texp"], R["kexp"], "-", color=c, lw=st["g1_meas_lw"])
-            ax.plot(R["Texp"], R["kexp_model"], "--" if st["g1_dashed"] else "-", color=c, lw=st["g1_model_lw"], marker=mk,
-                    ms=st["g1_ms"], mfc=c, mec=st["bg"], mew=0.6)
+            ax.plot(R["Tg"], R["kfull"], "--" if st["g1_dashed"] else "-", color=c, lw=st["g1_model_lw"])   # smooth model curve
+            ax.plot(R["Texp"], R["kexp_model"], linestyle="none", color=c, marker=mk,
+                    ms=st["g1_ms"], mfc=c, mec=st["bg"], mew=0.6)                                          # model at the measured temperatures
             lab = f"{R['name']}  (R$^2$={R['stats']['r2']:.3f})" if st["g1_r2"] else str(R["name"])
             handles.append(Line2D([0], [0], color=c, lw=st["g1_meas_lw"], label=lab))
-        handles += [Line2D([0], [0], color=st["fg"], lw=st["g1_meas_lw"], label="Measured"),
-                    Line2D([0], [0], color=st["fg"], lw=st["g1_model_lw"], ls="--" if st["g1_dashed"] else "-", marker="o" if st["g1_markers"] else None,
-                           ms=5, label="Debye-Callaway model")]
+        handles += [Line2D([0], [0], color="0.45", lw=st["g1_meas_lw"], label="Measured (solid line)"),
+                    Line2D([0], [0], color="0.45", lw=st["g1_model_lw"], ls="--" if st["g1_dashed"] else "-", marker="o" if st["g1_markers"] else None,
+                           ms=5, label="Debye-Callaway model (dashed, markers)")]
         if axr is None:
             ax.set_xlabel(st["g1_xlabel"], fontsize=st["fs_label"])
         else:
