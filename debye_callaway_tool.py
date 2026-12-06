@@ -1532,10 +1532,19 @@ def draw_overview(fig, results, st, title=None):
             ax.plot(R["Texp"], R["kexp_model"], linestyle="none", color=c, marker=mk,
                     ms=st["g1_ms"], mfc=c, mec=st["bg"], mew=0.6)                                          # model at the measured temperatures
             lab = f"{R['name']}  (R$^2$={R['stats']['r2']:.3f})" if st["g1_r2"] else str(R["name"])
-            handles.append(Line2D([0], [0], color=c, lw=st["g1_meas_lw"], label=lab))
-        handles += [Line2D([0], [0], color="0.45", lw=st["g1_meas_lw"], label="Measured (solid line)"),
-                    Line2D([0], [0], color="0.45", lw=st["g1_model_lw"], ls="--" if st["g1_dashed"] else "-", marker="o" if st["g1_markers"] else None,
-                           ms=5, label="Debye-Callaway model (dashed, markers)")]
+            if len(results) > 1:
+                handles.append(Line2D([0], [0], color=c, lw=st["g1_meas_lw"], label=lab))
+        if len(results) == 1:
+            # one sample: two entries only, in the sample colour (no duplicate grey keys)
+            R = results[0]; c = st["sample_colors"].get(R["name"], st["palette"][0])
+            r2txt = f"  (R$^2$={R['stats']['r2']:.3f})" if st["g1_r2"] else ""
+            handles = [Line2D([0], [0], color=c, lw=st["g1_meas_lw"], label="Measured"),
+                       Line2D([0], [0], color=c, lw=st["g1_model_lw"], ls="--" if st["g1_dashed"] else "-",
+                              marker="o" if st["g1_markers"] else None, ms=5, label="Debye-Callaway model" + r2txt)]
+        else:
+            handles += [Line2D([0], [0], color="0.45", lw=st["g1_meas_lw"], label="Solid line: measured"),
+                        Line2D([0], [0], color="0.45", lw=st["g1_model_lw"], ls="--" if st["g1_dashed"] else "-", marker="o" if st["g1_markers"] else None,
+                               ms=5, label="Dashed line + markers: model")]
         if axr is None:
             ax.set_xlabel(st["g1_xlabel"], fontsize=st["fs_label"])
         else:
