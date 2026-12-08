@@ -5,7 +5,7 @@ sys.path.insert(0,ROOT); sys.path.insert(0,HERE)
 from core import *
 import fig_combined_helpers as H
 import nstyle as S
-import matplotlib.pyplot as plt, matplotlib.patches as mp
+import matplotlib.pyplot as plt, matplotlib.patches as mp, matplotlib.colors as mc
 from matplotlib.ticker import FuncFormatter
 S.setup(); OUT=os.path.join(HERE,"figures")+os.sep
 CMP=json.load(open(HERE+"/comparison_all.json")); CM={r['name']:r for r in CMP}
@@ -113,15 +113,15 @@ def fig7():
             c=S.PAL[n.split("+")[-1]]
             if prev is not None: a.fill_between(nu,ks,prev,color=c,alpha=0.5,lw=0)
             a.plot(nu,ks,color=c,lw=1.3); prev=ks
-        a.plot(nu,L['full'],color="k",lw=1.4); a.set_xlim(0,nu[-1]); a.set_ylim(0,max(L['layers'][0][2])*1.5)
+        a.plot(nu,L['full'],color="k",lw=1.4); a.set_xlim(0,nu[-1]); a.set_ylim(0,max(L['layers'][0][2])*1.08)
         lab_ax(a,"Frequency (THz)",r"Spectral $\mathit{\kappa}_{\mathrm{L}}$ (W m$^{-1}$ K$^{-1}$ THz$^{-1}$)"); a.set_title(title,fontsize=7,pad=3)
         ar=a.twinx(); ar.plot(nu,L['pct'],color=RED,lw=1.2,ls=(0,(4,2))); ar.set_ylim(0,100); ar.spines['right'].set_visible(True); ar.set_ylabel("Cumulative share of "+S.KL+" (%)",color=RED); ar.tick_params(axis='y',colors=RED)
-        for f,p in ((L['f50'],50),(L['f90'],90)): ar.plot([f],[p],"o",ms=4,color=RED,mec="w",mew=0.5); ar.annotate(f"{p} %: {f:.2f} THz",(f,p),xytext=(((8,-12) if a is ax[0] else (8,-4)) if p==50 else (-6,4)),textcoords="offset points",ha=("left" if p==50 else "right"),fontsize=6.3,color=RED)
-        if L['cross']: a.axvline(L['cross'],ymax=0.68,color="0.4",ls=":",lw=0.8); a.text(L['cross'],a.get_ylim()[1]*0.67,"B = PD",rotation=90,va="top",ha="right",fontsize=6,color="0.35")
+        for f,p in ((L['f50'],50),(L['f90'],90)): ar.plot([f],[p],"o",ms=4,color=RED,mec="w",mew=0.5); ar.annotate(f"{p} %: {f:.2f} THz",(f,p),xytext=((8,-4) if p==50 else (-62,-14)),textcoords="offset points",fontsize=6.3,color=RED)
+        if L['cross']: a.axvline(L['cross'],color="0.4",ls=":",lw=0.8); a.text(L['cross'],a.get_ylim()[1]*0.97,"B = PD",rotation=90,va="top",ha="right",fontsize=6,color="0.35")
         names=[n for n,_,_ in L['layers']]
-        hs=[plt.Line2D([],[],color=S.PAL["U"])]+[mp.Patch(color=S.PAL[n.split('+')[-1]],alpha=0.55) for n in names[1:]]+[plt.Line2D([],[],color="k",lw=1.4)]
+        hs=[plt.Line2D([],[],color=S.PAL["U"])]+[mp.Patch(fc=mc.to_hex(tuple(0.55*np.array(mc.to_rgb(S.PAL[n.split('+')[-1]]))+0.45)),ec=S.PAL[n.split('+')[-1]],lw=0.8) for n in names[1:]]+[plt.Line2D([],[],color="k",lw=1.4)]
         lb=["Umklapp only"]+["+ "+S.LAB[n.split('+')[-1]] for n in names[1:]]+["Full model"]
-        a.legend(hs,lb,loc="upper left",bbox_to_anchor=(0.07,0.95),fontsize=5.8,handlelength=1.2,frameon=False)
+        a.legend(hs,lb,loc="center",bbox_to_anchor=((0.55,0.19) if a is ax[0] else (0.78,0.60)),fontsize=5.8,handlelength=1.2,frameon=False)
     for A,l in zip(ax,"ab"): S.panel(A,l,-0.17,1.05)
     fig.tight_layout(w_pad=2.0); S.save(fig,"N_Fig7_spectral",OUT); plt.close(fig)
 # ---------------- Fig. 8
