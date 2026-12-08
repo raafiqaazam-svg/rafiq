@@ -27,7 +27,7 @@ def fig2():
     for A in ax[:2]: lab_ax(A); A.set_ylim(0.18,0.50)
     ax[2].plot([0.2,0.5],[0.2,0.5],color="0.6",lw=0.6); ax[2].set_xlim(0.2,0.45); ax[2].set_ylim(0.2,0.45); ax[2].set_aspect("equal","box")
     ax[2].set_xlabel(r"Measured $\mathit{\kappa}_{\mathrm{L}}$ (W m$^{-1}$ K$^{-1}$)"); ax[2].set_ylabel(r"Model $\mathit{\kappa}_{\mathrm{L}}$ (W m$^{-1}$ K$^{-1}$)")
-    ax[1].legend(loc="lower left",bbox_to_anchor=(0.02,0.03),handlelength=1.0,fontsize=5.8,ncol=1,frameon=False)
+    ax[1].legend(loc="lower left",bbox_to_anchor=(0.09,0.02),handlelength=1.0,fontsize=5.8,ncol=1,frameon=False)
     for A,l in zip(ax,"abc"): S.panel(A,l)
     fig.tight_layout(w_pad=1.2); S.save(fig,"N_Fig2_Ag2Se",OUT); plt.close(fig)
 # ---------------- Fig. 3 SnSe
@@ -62,7 +62,7 @@ def fig4():
         a.plot(Tg,T.kappa_T(mk(*pub[key]),Tg,act,floor=False),"--",color=S.PAL["FP"],label="Published parameters")
         a.plot(Tg,T.kappa_T(mk(BU,BI),Tg,act,floor=False),"-",color=S.PAL["U"],label=r"Refit of $\mathit{B}_{\mathrm{U}}$ and $\mathit{B}_{\mathrm{I}}$")
         a.axhline(mk(BU,BI)['kmin'],ls=":",color="0.35",lw=0.8); a.set_title(t,fontsize=7,pad=3); lab_ax(a); print("BTS refit",key,BU,BI)
-    ax[0].legend(loc="lower left",bbox_to_anchor=(0.03,0.09),handlelength=1.6,fontsize=5.8,frameon=False)
+    ax[0].legend(loc="lower left",bbox_to_anchor=(0.10,0.10),handlelength=1.6,fontsize=5.8,frameon=False)
     for A_,l in zip(ax,"ab"): S.panel(A_,l)
     fig.tight_layout(w_pad=1.4); S.save(fig,"N_Fig4_BTS",OUT); plt.close(fig)
 # ---------------- Fig. 5 identifiability (values of Table 5)
@@ -92,7 +92,7 @@ def fig6():
         if logax: a.set_xscale("log"); a.set_yscale("log"); a.set_ylim(a.get_ylim()[0],a.get_ylim()[1]*1.7)
         a.set_xlabel("Temperature (K)"); a.set_ylabel(S.KLU); a.set_title(title,fontsize=7,pad=3)
         txt=r"$\mathit{R}^{2}$ %.3f $\rightarrow$ %.3f"%(R['nine']['r2'],ad['r2'])+"\n"+r"$\Delta$AICc = %+.1f"%ad['daicc']
-        pos=(0.04,0.96,"left","top") if logax else ((0.04,0.13,"left","bottom") if key.startswith("Bi2") else ((0.96,0.60,"right","top") if key.startswith("SnSe") else (0.96,0.84,"right","top")))
+        pos=(0.08,0.93,"left","top") if logax else ((0.08,0.13,"left","bottom") if key.startswith("Bi2") else ((0.92,0.60,"right","top") if key.startswith("SnSe") else (0.92,0.84,"right","top")))
         a.text(pos[0],pos[1],txt,transform=a.transAxes,ha=pos[2],va=pos[3],fontsize=6.2)
         dump[key]=dict(mech=mech,r2_nine=R['nine']['r2'],r2_ext=ad['r2'],daicc=ad['daicc'],mean_share={m:float(np.mean(sh[m])) for m in act})
     for A,l in zip(ax.ravel(),"abcdef"): S.panel(A,l,-0.2,1.04)
@@ -121,7 +121,7 @@ def fig7():
         names=[n for n,_,_ in L['layers']]
         hs=[plt.Line2D([],[],color=S.PAL["U"])]+[mp.Patch(color=S.PAL[n.split('+')[-1]],alpha=0.55) for n in names[1:]]+[plt.Line2D([],[],color="k",lw=1.4)]
         lb=["Umklapp only"]+["+ "+S.LAB[n.split('+')[-1]] for n in names[1:]]+["Full model"]
-        a.legend(hs,lb,loc="upper left",bbox_to_anchor=(0.02,0.99),fontsize=5.8,handlelength=1.2,frameon=False)
+        a.legend(hs,lb,loc="upper left",bbox_to_anchor=(0.07,0.95),fontsize=5.8,handlelength=1.2,frameon=False)
     for A,l in zip(ax,"ab"): S.panel(A,l,-0.17,1.05)
     fig.tight_layout(w_pad=2.0); S.save(fig,"N_Fig7_spectral",OUT); plt.close(fig)
 # ---------------- Fig. 8
