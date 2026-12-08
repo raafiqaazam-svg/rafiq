@@ -27,7 +27,7 @@ def fig2():
     for A in ax[:2]: lab_ax(A); A.set_ylim(0.18,0.50)
     ax[2].plot([0.2,0.5],[0.2,0.5],color="0.6",lw=0.6); ax[2].set_xlim(0.2,0.45); ax[2].set_ylim(0.2,0.45); ax[2].set_aspect("equal","box")
     ax[2].set_xlabel(r"Measured $\mathit{\kappa}_{\mathrm{L}}$ (W m$^{-1}$ K$^{-1}$)"); ax[2].set_ylabel(r"Model $\mathit{\kappa}_{\mathrm{L}}$ (W m$^{-1}$ K$^{-1}$)")
-    ax[1].legend(loc="upper right",handlelength=1.0,fontsize=5.8,ncol=1)
+    ax[1].legend(loc="lower left",bbox_to_anchor=(0.02,0.03),handlelength=1.0,fontsize=5.8,ncol=1,frameon=False)
     for A,l in zip(ax,"abc"): S.panel(A,l)
     fig.tight_layout(w_pad=1.2); S.save(fig,"N_Fig2_Ag2Se",OUT); plt.close(fig)
 # ---------------- Fig. 3 SnSe
@@ -62,7 +62,7 @@ def fig4():
         a.plot(Tg,T.kappa_T(mk(*pub[key]),Tg,act,floor=False),"--",color=S.PAL["FP"],label="Published parameters")
         a.plot(Tg,T.kappa_T(mk(BU,BI),Tg,act,floor=False),"-",color=S.PAL["U"],label=r"Refit of $\mathit{B}_{\mathrm{U}}$ and $\mathit{B}_{\mathrm{I}}$")
         a.axhline(mk(BU,BI)['kmin'],ls=":",color="0.35",lw=0.8); a.set_title(t,fontsize=7,pad=3); lab_ax(a); print("BTS refit",key,BU,BI)
-    ax[0].legend(loc="upper right",handlelength=1.6,fontsize=5.8)
+    ax[0].legend(loc="lower left",bbox_to_anchor=(0.03,0.09),handlelength=1.6,fontsize=5.8,frameon=False)
     for A_,l in zip(ax,"ab"): S.panel(A_,l)
     fig.tight_layout(w_pad=1.4); S.save(fig,"N_Fig4_BTS",OUT); plt.close(fig)
 # ---------------- Fig. 5 identifiability (values of Table 5)
@@ -89,11 +89,11 @@ def fig6():
         a.set_zorder(ar.get_zorder()+1); a.patch.set_visible(False)
         a.plot(R['T'],R['kappa'],"o",ms=2.9 if logax else 3.4,mfc="none",mew=0.7,color=S.DATA); a.plot(Tg,R['nine']['curve'],"--",color=S.NINE,lw=1.1); a.plot(Tg,ad['curve'],"-",color=S.EXT,lw=1.3)
         if not logax: a.axhline(R['nine']['kmin'],ls=":",color="0.35",lw=0.7)
-        if logax: a.set_xscale("log"); a.set_yscale("log")
+        if logax: a.set_xscale("log"); a.set_yscale("log"); a.set_ylim(a.get_ylim()[0],a.get_ylim()[1]*1.7)
         a.set_xlabel("Temperature (K)"); a.set_ylabel(S.KLU); a.set_title(title,fontsize=7,pad=3)
         txt=r"$\mathit{R}^{2}$ %.3f $\rightarrow$ %.3f"%(R['nine']['r2'],ad['r2'])+"\n"+r"$\Delta$AICc = %+.1f"%ad['daicc']
-        pos=(0.96,0.04,"right","bottom") if logax else ((0.04,0.04,"left","bottom") if key.startswith(("SnSe","Bi2")) else (0.04,0.96,"left","top"))
-        a.text(pos[0],pos[1],txt,transform=a.transAxes,ha=pos[2],va=pos[3],fontsize=6.2,bbox=dict(fc="white",ec="none",alpha=0.85,pad=1.5))
+        pos=(0.04,0.96,"left","top") if logax else ((0.04,0.13,"left","bottom") if key.startswith("Bi2") else ((0.96,0.60,"right","top") if key.startswith("SnSe") else (0.96,0.84,"right","top")))
+        a.text(pos[0],pos[1],txt,transform=a.transAxes,ha=pos[2],va=pos[3],fontsize=6.2)
         dump[key]=dict(mech=mech,r2_nine=R['nine']['r2'],r2_ext=ad['r2'],daicc=ad['daicc'],mean_share={m:float(np.mean(sh[m])) for m in act})
     for A,l in zip(ax.ravel(),"abcdef"): S.panel(A,l,-0.2,1.04)
     h=[plt.Line2D([],[],marker="o",mfc="none",color=S.DATA,ls="",ms=3.5),plt.Line2D([],[],color=S.NINE,ls="--"),plt.Line2D([],[],color=S.EXT),plt.Line2D([],[],color="0.35",ls=":")]
@@ -113,15 +113,15 @@ def fig7():
             c=S.PAL[n.split("+")[-1]]
             if prev is not None: a.fill_between(nu,ks,prev,color=c,alpha=0.5,lw=0)
             a.plot(nu,ks,color=c,lw=1.3); prev=ks
-        a.plot(nu,L['full'],color="k",lw=1.4); a.set_xlim(0,nu[-1]); a.set_ylim(0,max(L['layers'][0][2])*1.08)
+        a.plot(nu,L['full'],color="k",lw=1.4); a.set_xlim(0,nu[-1]); a.set_ylim(0,max(L['layers'][0][2])*1.5)
         lab_ax(a,"Frequency (THz)",r"Spectral $\mathit{\kappa}_{\mathrm{L}}$ (W m$^{-1}$ K$^{-1}$ THz$^{-1}$)"); a.set_title(title,fontsize=7,pad=3)
         ar=a.twinx(); ar.plot(nu,L['pct'],color=RED,lw=1.2,ls=(0,(4,2))); ar.set_ylim(0,100); ar.spines['right'].set_visible(True); ar.set_ylabel("Cumulative share of "+S.KL+" (%)",color=RED); ar.tick_params(axis='y',colors=RED)
-        for f,p in ((L['f50'],50),(L['f90'],90)): ar.plot([f],[p],"o",ms=4,color=RED,mec="w",mew=0.5); ar.annotate(f"{p} %: {f:.2f} THz",(f,p),xytext=((8,-4) if p==50 else (-62,-14)),textcoords="offset points",fontsize=6.3,color=RED)
-        if L['cross']: a.axvline(L['cross'],color="0.4",ls=":",lw=0.8); a.text(L['cross'],a.get_ylim()[1]*0.97,"B = PD",rotation=90,va="top",ha="right",fontsize=6,color="0.35")
+        for f,p in ((L['f50'],50),(L['f90'],90)): ar.plot([f],[p],"o",ms=4,color=RED,mec="w",mew=0.5); ar.annotate(f"{p} %: {f:.2f} THz",(f,p),xytext=(((8,-12) if a is ax[0] else (8,-4)) if p==50 else (-6,4)),textcoords="offset points",ha=("left" if p==50 else "right"),fontsize=6.3,color=RED)
+        if L['cross']: a.axvline(L['cross'],ymax=0.68,color="0.4",ls=":",lw=0.8); a.text(L['cross'],a.get_ylim()[1]*0.67,"B = PD",rotation=90,va="top",ha="right",fontsize=6,color="0.35")
         names=[n for n,_,_ in L['layers']]
         hs=[plt.Line2D([],[],color=S.PAL["U"])]+[mp.Patch(color=S.PAL[n.split('+')[-1]],alpha=0.55) for n in names[1:]]+[plt.Line2D([],[],color="k",lw=1.4)]
         lb=["Umklapp only"]+["+ "+S.LAB[n.split('+')[-1]] for n in names[1:]]+["Full model"]
-        a.legend(hs,lb,loc="lower left",bbox_to_anchor=(0.02,0.02),fontsize=5.8,handlelength=1.2)
+        a.legend(hs,lb,loc="upper left",bbox_to_anchor=(0.02,0.99),fontsize=5.8,handlelength=1.2,frameon=False)
     for A,l in zip(ax,"ab"): S.panel(A,l,-0.17,1.05)
     fig.tight_layout(w_pad=2.0); S.save(fig,"N_Fig7_spectral",OUT); plt.close(fig)
 # ---------------- Fig. 8
