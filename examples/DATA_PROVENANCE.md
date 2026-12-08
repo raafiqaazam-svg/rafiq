@@ -11,3 +11,8 @@
 | *_TEMPLATE_*.xlsx, messy_example_*.xlsx | Blank templates and layout tests | none | No scientific content. |
 
 Known problem in a source: the supplementary Table S3 of Su et al. lists a Burgers vector of 11.6 A, close to the lattice parameter a = 11.42 A. With that value, equations S12-S18 give kappa_L far below the measured values (see paper/AUDIT_REPORT.md). It is not used here.
+
+## Clathrates_Avila2006_digitized_Fig3.xlsx
+- Source: M. A. Avila, K. Suekuni, K. Umeo, H. Fukuoka, S. Yamanaka and T. Takabatake, Phys. Rev. B 74, 125109 (2006), Fig. 3 (arXiv:cond-mat/0606539).
+- Method: the marker positions in the vector graphics of the arXiv PDF were read with PyMuPDF and converted with the calibrated axes (script paper/extract_avila_fig3.py). Four series: n- and p-type Ba8Ga16Ge30 and Ba8Ga16Sn30, 0.6 to 100 K.
+- Limits: readings of a plot, not the authors' tables. The data contain tunnelling-state contributions that the Debye-Callaway model does not describe, so only the 30 log-spaced points up to 100 K were fitted. Einstein temperatures used for the resonance frequency (87 and 49 K for Ba8Ga16Ge30, 50 K for Ba8Ga16Sn30) are those the same paper obtains from the heat capacity. Cite the source when the table is reused.
